@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TapWhisker</title>
+  </head>
+  <body class="photo-body">
+    <header class="photo-header">
+      <h1 data-i18n="photo.title">从照片生成 2.5D 皮肤</h1>
+      <p data-i18n="photo.subtitle">图片只在本机识别，不会上传</p>
+    </header>
+
+    <main class="photo-main">
+      <section class="photo-left">
+        <div class="seg" id="source-pills" role="group">
+          <button type="button" class="seg-item active" data-source="photo" data-i18n="photo.source_photo">真实猫照片</button>
+          <button type="button" class="seg-item" data-source="drawing" data-i18n="photo.source_drawing">手绘猫图</button>
+        </div>
+
+        <div class="stage" id="stage">
+          <div class="stage-empty" id="stage-empty">
+            <svg viewBox="0 0 48 48" width="40" height="40" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="6" y="10" width="36" height="28" rx="6" />
+              <circle cx="18" cy="21" r="3.5" />
+              <path d="M8 33l10-9 7 6 6-5 9 8" />
+            </svg>
+            <p class="stage-title" data-i18n="photo.drop_title">拖入图片，或点击选择</p>
+            <p class="stage-sub" id="stage-sub" data-i18n="photo.drop_sub_photo">正面、清楚拍到毛色的照片效果最好</p>
+            <button type="button" class="btn btn-primary" id="btn-choose" data-i18n="photo.choose">选择图片</button>
+          </div>
+          <canvas id="photo-canvas" hidden></canvas>
+        </div>
+
+        <p class="stage-tip" id="stage-tip"></p>
+
+        <div class="toolbar" id="toolbar" hidden>
+          <button type="button" class="btn" id="btn-renose" data-i18n="photo.btn_renose">重新点猫鼻子</button>
+          <button type="button" class="btn" id="btn-skip-face" data-i18n="photo.btn_skip_face">跳过，用整张图</button>
+          <button type="button" class="btn" id="btn-change" data-i18n="photo.btn_change">换一张图</button>
+        </div>
+
+        <div class="shape-card disabled" id="shape-card">
+          <div class="shape-head">
+            <span class="card-label" data-i18n="photo.shape_label">体型调节</span>
+            <button type="button" class="btn btn-xs" id="btn-shape-reset" data-i18n="photo.shape_reset">还原</button>
+          </div>
+          <div class="shape-grid" id="shape-grid"></div>
+        </div>
+        <input type="file" id="file-input" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" hidden />
+      </section>
+
+      <section class="photo-right">
+        <div class="preview-card">
+          <div class="card-label" data-i18n="photo.preview_label">2.5D 预览</div>
+          <div class="preview-box">
+            <canvas id="preview-canvas" width="360" height="320"></canvas>
+            <p class="preview-empty" id="preview-empty" data-i18n="photo.preview_empty">选好图片后这里会出现小猫</p>
+          </div>
+          <div class="swatches" id="swatches"></div>
+        </div>
+
+        <div class="options" id="photo-options">
+          <div class="opt-row">
+            <span class="opt-label" data-i18n="photo.colors_label">毛色数量</span>
+            <div class="seg seg-sm" id="color-pills" role="group">
+              <button type="button" class="seg-item" data-k="2">2</button>
+              <button type="button" class="seg-item active" data-k="3">3</button>
+              <button type="button" class="seg-item" data-k="4">4</button>
+              <button type="button" class="seg-item" data-k="5">5</button>
+            </div>
+          </div>
+          <div class="opt-row">
+            <span class="opt-label" data-i18n="photo.tabby_label">虎斑条纹</span>
+            <div class="seg seg-sm" id="tabby-pills" role="group">
+              <button type="button" class="seg-item active" data-tabby="auto" data-i18n="photo.tabby_auto">自动</button>
+              <button type="button" class="seg-item" data-tabby="on" data-i18n="photo.tabby_on">叠加</button>
+              <button type="button" class="seg-item" data-tabby="off" data-i18n="photo.tabby_off">关闭</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="options" id="drawing-options" hidden>
+          <div class="opt-row">
+            <span class="opt-label" data-i18n="photo.eyes_label">五官</span>
+            <div class="seg seg-sm" id="eye-pills" role="group">
+              <button type="button" class="seg-item active" data-eye="keep" data-i18n="photo.eyes_keep">保留原画</button>
+              <button type="button" class="seg-item" data-eye="live" data-i18n="photo.eyes_live">挖空眨眼</button>
+            </div>
+          </div>
+          <label class="check-row">
+            <input type="checkbox" id="opt-remove-bg" checked />
+            <span data-i18n="photo.remove_bg">去掉纯色背景</span>
+          </label>
+        </div>
+
+        <div class="opt-row name-row">
+          <label class="opt-label" for="skin-name" data-i18n="photo.name_label">名字</label>
+          <input type="text" id="skin-name" maxlength="40" autocomplete="off" spellcheck="false" />
+        </div>
+
+        <button type="button" class="btn btn-primary btn-save" id="btn-save" disabled data-i18n="photo.save">保存并换上</button>
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+      </section>
+    </main>
+
+    <script type="module" src="/src/photoMain.ts"></script>
+  </body>
+</html>

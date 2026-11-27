@@ -1,11 +1,11 @@
-package com.kurocat.pet
+package com.gcdm.tapwhisker
 
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 
-interface KuroPetListener {
+interface TapWhiskerPetListener {
     fun onTypingBurst(count: Int, kind: String) {}
     fun onHardwareKey(vk: Int, isDown: Boolean, repeat: Boolean) {}
     fun onScreenTap(nx: Float, ny: Float) {}
@@ -15,19 +15,19 @@ interface KuroPetListener {
     fun onOverlayStateChanged(running: Boolean) {}
 }
 
-object KuroEventBus {
+object TapWhiskerEventBus {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val listeners = CopyOnWriteArraySet<KuroPetListener>()
+    private val listeners = CopyOnWriteArraySet<TapWhiskerPetListener>()
 
     val overlayRunning = AtomicBoolean(false)
     val accessibilityConnected = AtomicBoolean(false)
     val privacyActive = AtomicBoolean(false)
 
-    fun register(listener: KuroPetListener) {
+    fun register(listener: TapWhiskerPetListener) {
         listeners.add(listener)
     }
 
-    fun unregister(listener: KuroPetListener) {
+    fun unregister(listener: TapWhiskerPetListener) {
         listeners.remove(listener)
     }
 

@@ -1,16 +1,10 @@
-import {
-  DEFAULT_TAIL_KEY_IDS,
-  KuroCatEngine,
-  type KeyboardOrientation,
-  type TailKeyMode,
-} from './catEngine';
+import { TapWhiskerEngine, type KeyboardOrientation } from './catEngine';
+import { DEFAULT_HIND_KEY_IDS, DEFAULT_TAIL_KEY_IDS, makeLimbKeyConfig, type LimbKeyConfig } from './keyRouting';
 import { catAudio } from './audio';
 import { AgentCompanionController, type AgentCompanionEvent } from './agentCompanion';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
 import type { KeyboardLayoutId } from './keyboardLayout';
-import type { CollarColorId, KuroCatEngine3D } from './catEngine3d';
 
-type ObsRenderMode = '2d' | '3d';
 type ObsHeadphoneMode = 'auto' | 'on' | 'off';
 type LiveChromaColor = 'blue' | 'green' | 'magenta';
 
@@ -34,10 +28,8 @@ interface ObsAppSettings {
   catBreed?: string;
   keyboardLayout?: KeyboardLayoutId;
   keyboardOrientation?: KeyboardOrientation;
-  tailKeyMode?: TailKeyMode;
   tailKeyIds?: string[];
-  renderMode?: ObsRenderMode;
-  collarColor?: CollarColorId;
+  hindKeyIds?: string[];
   headphoneMode?: ObsHeadphoneMode;
   liveChromaColor?: LiveChromaColor;
 }
@@ -59,26 +51,20 @@ interface ObsStateSnapshot {
 }
 
 const canvas = document.getElementById('obs-canvas') as HTMLCanvasElement;
-const canvas3d = document.getElementById('obs-canvas-3d') as HTMLCanvasElement;
 const liveToolbarEl = document.getElementById('live-toolbar') as HTMLDivElement | null;
 const liveCloseBtnEl = document.getElementById('live-close-btn') as HTMLButtonElement | null;
 const liveSwatchButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>('#live-toolbar [data-chroma]'),
 );
 const agentBubbleEl = document.getElementById('agent-bubble') as HTMLDivElement | null;
-const engine = new KuroCatEngine(canvas);
+const engine = new TapWhiskerEngine(canvas);
 
-let engine3d: KuroCatEngine3D | null = null;
-let loading3d: Promise<void> | null = null;
-let active3d = false;
-let webglBlocked = false;
 let privacyActive = false;
 let gameActive = false;
 
 const obsAgentCompanion = new AgentCompanionController({
   bubbleEl: agentBubbleEl,
-  getTarget: () => (active3d && engine3d ? engine3d : engine),
-  is3DTarget: () => Boolean(active3d && engine3d),
+  getTarget: () => engine,
   allowSound: () => false,
 });
 
@@ -86,28 +72,12 @@ const obsAgentCompanion = new AgentCompanionController({
 catAudio.setEnabled(false);
 catAudio.setTypingSoundEnabled(false);
 
-// Optional query overrides for streamers (e.g. /obs?mode=3d&collar=red&scale=1.15&bubbles=0&breed=ragdoll&layout=108&orient=viewer&bg=blue)
+// Optional query overrides for streamers (e.g. /obs?scale=1.15&bubbles=0&breed=ragdoll&layout=108&orient=viewer&bg=blue)
 const params = new URLSearchParams(window.location.search);
 const isLiveMode = params.get('live') === '1' || params.get('live') === 'true';
 const isTauriRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 const overrideBg = parseChromaColor(params.get('bg'));
 const overrideBreed = params.get('breed')?.trim() || null;
-const overrideModeRaw = params.get('mode')?.trim().toLowerCase() || null;
-const overrideMode: ObsRenderMode | null =
-  overrideModeRaw === '3d' || overrideModeRaw === '3d-flat'
-    ? '3d'
-    : overrideModeRaw === '2d'
-      ? '2d'
-      : null;
-const overrideCollarRaw = params.get('collar')?.trim().toLowerCase() || null;
-const overrideCollar: CollarColorId | null =
-  overrideCollarRaw === 'none' ||
-  overrideCollarRaw === 'red' ||
-  overrideCollarRaw === 'blue' ||
-  overrideCollarRaw === 'pink' ||
-  overrideCollarRaw === 'green'
-    ? overrideCollarRaw
-    : null;
 const overrideHeadphoneRaw = params.get('headphones')?.trim().toLowerCase() || null;
 const overrideHeadphones: ObsHeadphoneMode | null =
   overrideHeadphoneRaw === 'auto' || overrideHeadphoneRaw === 'on' || overrideHeadphoneRaw === 'off'
@@ -141,10 +111,8 @@ let currentSettings: ObsAppSettings = {
   catBreed: 'black',
   keyboardLayout: '65',
   keyboardOrientation: 'cat',
-  tailKeyMode: 'smart',
   tailKeyIds: [...DEFAULT_TAIL_KEY_IDS],
-  renderMode: '3d',
-  collarColor: 'none',
+  hindKeyIds: [...DEFAULT_HIND_KEY_IDS],
   headphoneMode: 'off',
   liveChromaColor: 'blue',
 };
@@ -166,7 +134,6 @@ function syncChromaAppearance(): void {
   document.body.style.background = pageBg;
 
   engine.setChromaKeyBg(chromaHex);
-  engine3d?.setChromaKeyBg(chromaHex);
 
   if (isLiveMode) {
     for (const btn of liveSwatchButtons) {
@@ -203,13 +170,13 @@ async function persistLiveChromaColor(nextColor: LiveChromaColor): Promise<void>
       applyState();
     }
   } catch (err) {
-    console.warn('[KuroCat Live] Failed to persist chroma color:', err);
+    console.warn('[TapWhisker Live] Failed to persist chroma color:', err);
   }
 }
 
 function setupLiveModeUI(): void {
   if (!isLiveMode) return;
-  document.title = 'KuroCat Live';
+  document.title = 'TapWhisker Live';
   document.body.classList.add('live-mode');
   liveToolbarEl?.classList.remove('hidden');
 
@@ -258,7 +225,6 @@ function setupLiveModeUI(): void {
 }
 
 function computeObsHeadphonesOn(activeCat: CatSkinConfig | undefined): boolean {
-  if (activeCat?.id === 'dafeiyu') return false;
   const hm: ObsHeadphoneMode =
     overrideHeadphones ||
     (currentSettings.headphoneMode === 'auto' || currentSettings.headphoneMode === 'on'
@@ -269,70 +235,6 @@ function computeObsHeadphonesOn(activeCat: CatSkinConfig | undefined): boolean {
   return gameActive;
 }
 
-function syncObs3D(
-  activeCat: CatSkinConfig | undefined,
-  mode: ObsRenderMode,
-  collar: CollarColorId,
-  layout: KeyboardLayoutId,
-  orient: KeyboardOrientation,
-  tailMode: TailKeyMode,
-  tailIds: string[],
-  showBubbles: boolean,
-): void {
-  const want3d = mode === '3d' && activeCat?.id !== 'dafeiyu' && !webglBlocked;
-  if (!want3d) {
-    if (active3d) {
-      engine3d?.stop();
-      canvas3d.classList.add('hidden');
-      canvas.classList.remove('hidden');
-      engine.setChromaKeyBg(getActiveChromaHex());
-      engine.resize();
-      engine.start();
-      active3d = false;
-    }
-    return;
-  }
-
-  if (engine3d) {
-    engine3d.showKeyBubbles = showBubbles;
-    engine3d.setRenderStyle('3d');
-    if (activeCat) engine3d.setCatSkin(activeCat);
-    engine3d.setCollar(collar);
-    engine3d.setHeadphones(computeObsHeadphonesOn(activeCat));
-    engine3d.setKeyboardConfig(layout, orient);
-    engine3d.setTailKeyConfig(tailMode, tailIds);
-    engine3d.setRenderScale(overrideScale ?? 1.0);
-    engine3d.setPrivacyMode(privacyActive);
-    engine3d.setGameActive(gameActive);
-    engine3d.setChromaKeyBg(getActiveChromaHex());
-    if (!active3d) {
-      engine.stop();
-      canvas.classList.add('hidden');
-      canvas3d.classList.remove('hidden');
-      engine3d.resize();
-      engine3d.start();
-      active3d = true;
-    }
-    return;
-  }
-
-  if (!loading3d) {
-    loading3d = import('./catEngine3d')
-      .then(({ KuroCatEngine3D }) => {
-        engine3d = new KuroCatEngine3D(canvas3d, { embedded: false });
-        engine3d.setChromaKeyBg(getActiveChromaHex());
-        window.addEventListener('resize', () => engine3d?.resize());
-        applyState();
-      })
-      .catch(() => {
-        webglBlocked = true;
-      })
-      .finally(() => {
-        loading3d = null;
-      });
-  }
-}
-
 function applyState(): void {
   const breedId = overrideBreed || currentSettings.catBreed || 'black';
   const activeCat = catList.find((c) => c.id === breedId) ?? catList[0];
@@ -340,74 +242,44 @@ function applyState(): void {
     overrideLayout || (currentSettings.keyboardLayout === '108' ? '108' : '65');
   const orient: KeyboardOrientation =
     overrideOrient || (currentSettings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat');
-  const tailMode: TailKeyMode =
-    currentSettings.tailKeyMode === 'custom' ||
-    currentSettings.tailKeyMode === 'edge' ||
-    currentSettings.tailKeyMode === 'off'
-      ? currentSettings.tailKeyMode
-      : 'smart';
-  const tailIds = Array.isArray(currentSettings.tailKeyIds)
-    ? currentSettings.tailKeyIds
-    : [...DEFAULT_TAIL_KEY_IDS];
+  const limbConfig = makeLimbKeyConfig(currentSettings.tailKeyIds, currentSettings.hindKeyIds);
   const showBubbles =
     overrideBubbles !== null ? overrideBubbles : currentSettings.showKeyBubbles !== false;
-  const mode: ObsRenderMode =
-    overrideMode || (currentSettings.renderMode === '2d' ? '2d' : '3d');
-  const collar: CollarColorId =
-    overrideCollar ||
-    (currentSettings.collarColor === 'red' ||
-    currentSettings.collarColor === 'blue' ||
-    currentSettings.collarColor === 'pink' ||
-    currentSettings.collarColor === 'green'
-      ? currentSettings.collarColor
-      : 'none');
 
   syncChromaAppearance();
   engine.showKeyBubbles = showBubbles;
   engine.setCatAppearance(activeCat?.id || 'black', activeCat);
   engine.setHeadphones(computeObsHeadphonesOn(activeCat));
   engine.setKeyboardConfig(layout, orient);
-  engine.setTailKeyConfig(tailMode, tailIds);
+  engine.setLimbKeyConfig(limbConfig);
   engine.setRenderScale(overrideScale ?? 1.0);
   engine.setGameActive(gameActive);
-  syncObs3D(activeCat, mode, collar, layout, orient, tailMode, tailIds, showBubbles);
 }
 
 function handleInput(p: InputEvent): void {
   switch (p.kind) {
     case 'keyDown':
       obsAgentCompanion.notifyRealUserInput();
-      if (active3d && engine3d) engine3d.onKeyDown(p.vk, p.repeat);
-      else engine.onKeyDown(p.vk, p.repeat);
+      engine.onKeyDown(p.vk, p.repeat);
       break;
     case 'keyUp':
-      if (active3d && engine3d) engine3d.onKeyUp(p.vk);
-      else engine.onKeyUp(p.vk);
+      engine.onKeyUp(p.vk);
       break;
     case 'mouseMove':
-      if (active3d && engine3d) {
-        engine3d.onGlobalMouseMove(p.nx, p.ny);
-        engine3d.onWindowCursor(p.nx, p.ny, false);
-      } else {
-        engine.onGlobalMouseMove(p.nx, p.ny);
-        engine.onWindowCursor(p.nx, p.ny, false);
-      }
+      engine.onGlobalMouseMove(p.nx, p.ny);
+      engine.onWindowCursor(p.nx, p.ny, false);
       break;
     case 'mouseDown':
-      if (active3d && engine3d) engine3d.onMouseDown(p.button);
-      else engine.onMouseDown(p.button);
+      engine.onMouseDown(p.button);
       break;
     case 'mouseUp':
-      if (active3d && engine3d) engine3d.onMouseUp(p.button);
-      else engine.onMouseUp(p.button);
+      engine.onMouseUp(p.button);
       break;
     case 'mouseWheel':
-      if (active3d && engine3d) engine3d.onMouseWheel();
-      else engine.onMouseWheel();
+      engine.onMouseWheel();
       break;
     case 'privacyTyping':
-      if (active3d && engine3d) engine3d.onPrivacyTyping();
-      else engine.onPrivacyTyping();
+      engine.onPrivacyTyping();
       break;
   }
 }
@@ -456,10 +328,10 @@ async function connectTauriLive(): Promise<void> {
     applyState();
 
     await Promise.all([
-      listen<InputEvent>('kuro-input', (ev) => {
+      listen<InputEvent>('tapwhisker-input', (ev) => {
         if (ev.payload) handleInput(ev.payload);
       }),
-      listen<ObsAppSettings & Record<string, unknown>>('kuro-settings', (ev) => {
+      listen<ObsAppSettings & Record<string, unknown>>('tapwhisker-settings', (ev) => {
         if (!ev.payload || typeof ev.payload !== 'object') return;
         fullSettings = { ...ev.payload };
         currentSettings = { ...currentSettings, ...ev.payload };
@@ -471,30 +343,29 @@ async function connectTauriLive(): Promise<void> {
         }
         applyState();
       }),
-      listen<CatSkinConfig[]>('kuro-cats', (ev) => {
+      listen<CatSkinConfig[]>('tapwhisker-cats', (ev) => {
         if (Array.isArray(ev.payload) && ev.payload.length > 0) {
           catList = ev.payload;
           applyState();
         }
       }),
-      listen<boolean>('kuro-privacy', (ev) => {
+      listen<boolean>('tapwhisker-privacy', (ev) => {
         privacyActive = Boolean(ev.payload);
         engine.setPrivacyMode(privacyActive);
-        engine3d?.setPrivacyMode(privacyActive);
         obsAgentCompanion.setPrivacyMode(privacyActive);
       }),
-      listen<boolean | { active?: boolean }>('kuro-game-active', (ev) => {
+      listen<boolean | { active?: boolean }>('tapwhisker-game-active', (ev) => {
         const parsed = ev.payload;
         gameActive = typeof parsed === 'boolean' ? parsed : Boolean(parsed?.active);
         applyState();
       }),
-      listen<AgentCompanionEvent>('kuro-agent-event', (ev) => {
+      listen<AgentCompanionEvent>('tapwhisker-agent-event', (ev) => {
         if (ev.payload) obsAgentCompanion.handleEvent(ev.payload);
       }),
     ]);
   } catch (err) {
     resolveTauriInit();
-    console.warn('[KuroCat Live] Failed to attach Tauri IPC:', err);
+    console.warn('[TapWhisker Live] Failed to attach Tauri IPC:', err);
   }
 }
 
@@ -530,7 +401,6 @@ function connectStream(): void {
       if (typeof snap.privacy === 'boolean') {
         privacyActive = snap.privacy;
         engine.setPrivacyMode(privacyActive);
-        engine3d?.setPrivacyMode(privacyActive);
       }
       if (typeof snap.gameActive === 'boolean') {
         gameActive = snap.gameActive;
@@ -566,7 +436,6 @@ function connectStream(): void {
       const active = JSON.parse((ev as MessageEvent).data) === true;
       privacyActive = active;
       engine.setPrivacyMode(active);
-      engine3d?.setPrivacyMode(active);
       obsAgentCompanion.setPrivacyMode(active);
     } catch {}
   });

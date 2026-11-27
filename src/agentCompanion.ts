@@ -44,14 +44,12 @@ const CODING_VKS: readonly number[] = [
 export interface AgentCompanionOptions {
   bubbleEl: HTMLDivElement | null;
   getTarget: () => AgentCompanionTarget | null;
-  is3DTarget: () => boolean;
   allowSound: () => boolean;
 }
 
 export class AgentCompanionController {
   private readonly bubbleEl: HTMLDivElement | null;
   private readonly getTarget: () => AgentCompanionTarget | null;
-  private readonly is3DTarget: () => boolean;
   private readonly allowSound: () => boolean;
 
   private activeStatus: AgentStatusKind = 'idle';
@@ -68,7 +66,6 @@ export class AgentCompanionController {
   constructor(opts: AgentCompanionOptions) {
     this.bubbleEl = opts.bubbleEl;
     this.getTarget = opts.getTarget;
-    this.is3DTarget = opts.is3DTarget;
     this.allowSound = opts.allowSound;
   }
 
@@ -93,13 +90,12 @@ export class AgentCompanionController {
 
     this.clearTtlTimer();
     const target = this.getTarget();
-    const is3d = this.is3DTarget();
     const ttl = Math.max(1200, Math.min(300_000, ev.ttlMs ?? 6500));
 
     if (ev.kind === 'action' && ev.action) {
       this.stopAutoTyping();
       this.activeStatus = 'idle';
-      this.dispatchAction(ev.action, target, is3d);
+      this.dispatchAction(ev.action, target);
       if (ev.text) {
         this.showBubble(ev.source, ev.text, 'info');
         this.scheduleTtlClear(ttl);
@@ -140,14 +136,14 @@ export class AgentCompanionController {
         } else {
           this.stopAutoTyping();
         }
-        target?.triggerCuriousDemo(is3d ? 2.6 : 2600);
+        target?.triggerCuriousDemo(2600);
         this.showBubble(ev.source, ev.text || '思考中…', 'thinking');
         this.scheduleTtlClear(ev.ttlMs ?? 35_000);
         break;
       }
       case 'waiting': {
         this.stopAutoTyping();
-        target?.triggerCuriousDemo(is3d ? 4.2 : 4200);
+        target?.triggerCuriousDemo(4200);
         this.showBubble(ev.source, ev.text || '等你确认操作', 'waiting');
         this.scheduleTtlClear(ev.ttlMs ?? 90_000);
         if (ev.sound !== false && this.allowSound()) {
@@ -158,9 +154,9 @@ export class AgentCompanionController {
       case 'done': {
         this.stopAutoTyping();
         if (target?.triggerHappyDemo) {
-          target.triggerHappyDemo(is3d ? 2.8 : 2800);
+          target.triggerHappyDemo(2800);
         } else {
-          target?.triggerCuriousDemo(is3d ? 2.2 : 2200);
+          target?.triggerCuriousDemo(2200);
         }
         this.showBubble(ev.source, ev.text || '任务完成！', 'done');
         this.scheduleTtlClear(ev.ttlMs ?? 6_500);
@@ -195,23 +191,22 @@ export class AgentCompanionController {
   private dispatchAction(
     action: string,
     target: AgentCompanionTarget | null,
-    is3d: boolean,
   ): void {
     if (!target) return;
     switch (action.toLowerCase()) {
       case 'happy':
       case 'pet':
         if (target.triggerHappyDemo) {
-          target.triggerHappyDemo(is3d ? 2.8 : 2800);
+          target.triggerHappyDemo(2800);
         } else {
-          target.triggerCuriousDemo(is3d ? 2.4 : 2400);
+          target.triggerCuriousDemo(2400);
         }
         break;
       case 'angry':
         target.triggerCrossDemo();
         break;
       case 'curious':
-        target.triggerCuriousDemo(is3d ? 3.5 : 3500);
+        target.triggerCuriousDemo(3500);
         break;
       case 'sleep':
         target.triggerSleepDemo();
@@ -220,7 +215,7 @@ export class AgentCompanionController {
         if (target.triggerWakeDemo) {
           target.triggerWakeDemo();
         } else {
-          target.triggerCuriousDemo(is3d ? 1.5 : 1500);
+          target.triggerCuriousDemo(1500);
         }
         break;
       case 'tail_pat':

@@ -1,4 +1,4 @@
-package com.kurocat.pet
+package com.gcdm.tapwhisker
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
@@ -9,15 +9,15 @@ import android.view.accessibility.AccessibilityNodeInfo
 import java.util.Locale
 
 /**
- * Privacy-first AccessibilityService for KuroCat Android:
- * - Drives cat / BigFish typing rhythm purely from event character-count deltas (NEVER stores,
+ * Privacy-first AccessibilityService for TapWhisker Android:
+ * - Drives the cat's typing rhythm purely from event character-count deltas (NEVER stores,
  *   reads, or transmits typed text content!).
  * - Detects password fields via `isPassword` / `InputType`, semantic field metadata (viewId, hint,
  *   contentDescription, labeledBy — never `src.text`), custom financial password classes, and
  *   payment PIN keyboard/dialog titles to automatically close eyes / cover eyes.
  * - Captures physical Bluetooth/USB keyboard KeyEvents (returning `false` so keys are never consumed).
  */
-class KuroAccessibilityService : AccessibilityService() {
+class TapWhiskerAccessibilityService : AccessibilityService() {
 
     companion object {
         // Explicit denylist mirrored from `src-tauri/src/privacy.rs` to prevent false positives on
@@ -120,7 +120,7 @@ class KuroAccessibilityService : AccessibilityService() {
             "swiftkey",
             "wetype",
             "qqpinyin",
-            "com.kurocat.pet",
+            "com.gcdm.tapwhisker",
         )
 
         private val NON_IME_SUFFIXES = arrayOf(
@@ -139,8 +139,8 @@ class KuroAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        KuroEventBus.accessibilityConnected.set(true)
-        KuroEventBus.postSettingsChanged()
+        TapWhiskerEventBus.accessibilityConnected.set(true)
+        TapWhiskerEventBus.postSettingsChanged()
     }
 
     override fun onInterrupt() {
@@ -148,9 +148,9 @@ class KuroAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        KuroEventBus.accessibilityConnected.set(false)
-        KuroEventBus.postPrivacyChanged(false)
-        KuroEventBus.postSettingsChanged()
+        TapWhiskerEventBus.accessibilityConnected.set(false)
+        TapWhiskerEventBus.postPrivacyChanged(false)
+        TapWhiskerEventBus.postSettingsChanged()
         super.onDestroy()
     }
 
@@ -410,18 +410,18 @@ class KuroAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         // CRITICAL: Never call `event.source` on events from our own package! Both MainActivity
-        // and KuroAccessibilityService share the main thread, so querying `event.source` for our
+        // and TapWhiskerAccessibilityService share the main thread, so querying `event.source` for our
         // own window deadlocks the AccessibilityInteractionController binder call (5s ANR!).
         // MainActivity handles its own in-app test typing & password boxes directly.
         if (event.packageName?.toString() == packageName) return
-        val privacyGuardOn = KuroPrefs.isPrivacyGuardEnabled(this)
+        val privacyGuardOn = TapWhiskerPrefs.isPrivacyGuardEnabled(this)
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
                 if (isPasswordEvent(event)) {
                     if (privacyGuardOn) {
-                        KuroEventBus.postPrivacyChanged(true)
-                        KuroEventBus.postPrivacyTyping()
+                        TapWhiskerEventBus.postPrivacyChanged(true)
+                        TapWhiskerEventBus.postPrivacyTyping()
                     }
                     return
                 }
@@ -430,8 +430,8 @@ class KuroAccessibilityService : AccessibilityService() {
                 val removed = event.removedCount
                 if (added <= 0 && removed <= 0) return
 
-                if (KuroEventBus.privacyActive.get()) {
-                    KuroEventBus.postPrivacyChanged(false)
+                if (TapWhiskerEventBus.privacyActive.get()) {
+                    TapWhiskerEventBus.postPrivacyChanged(false)
                 }
 
                 val now = System.currentTimeMillis()
@@ -439,19 +439,19 @@ class KuroAccessibilityService : AccessibilityService() {
                 lastTextEventMs = now
 
                 when {
-                    removed > 0 && added == 0 -> KuroEventBus.postTypingBurst(1, "delete")
-                    added >= 4 -> KuroEventBus.postTypingBurst(3, "char")
-                    added >= 2 -> KuroEventBus.postTypingBurst(2, "char")
-                    else -> KuroEventBus.postTypingBurst(1, "char")
+                    removed > 0 && added == 0 -> TapWhiskerEventBus.postTypingBurst(1, "delete")
+                    added >= 4 -> TapWhiskerEventBus.postTypingBurst(3, "char")
+                    added >= 2 -> TapWhiskerEventBus.postTypingBurst(2, "char")
+                    else -> TapWhiskerEventBus.postTypingBurst(1, "char")
                 }
             }
 
             AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
                 val isPwd = isPasswordEvent(event)
                 if (isPwd) {
-                    KuroEventBus.postPrivacyChanged(privacyGuardOn)
-                } else if (KuroEventBus.privacyActive.get() && !isTransientImeOrSystemEvent(event)) {
-                    KuroEventBus.postPrivacyChanged(false)
+                    TapWhiskerEventBus.postPrivacyChanged(privacyGuardOn)
+                } else if (TapWhiskerEventBus.privacyActive.get() && !isTransientImeOrSystemEvent(event)) {
+                    TapWhiskerEventBus.postPrivacyChanged(false)
                 }
             }
 
@@ -459,21 +459,21 @@ class KuroAccessibilityService : AccessibilityService() {
                 // Detect payment PIN keyboards / safe keyboard dialogs immediately
                 if (isPasswordWindowEvent(event)) {
                     if (privacyGuardOn) {
-                        KuroEventBus.postPrivacyChanged(true)
+                        TapWhiskerEventBus.postPrivacyChanged(true)
                     }
                     return
                 }
-                if (!KuroEventBus.privacyActive.get()) return
+                if (!TapWhiskerEventBus.privacyActive.get()) return
                 // Ignore transient IME / autofill / SystemUI overlays that appear over password fields
                 if (isTransientImeOrSystemEvent(event)) return
                 // Keep privacy mode active if the underlying focused input is still a password field
                 if (isFocusedInputStillPassword()) return
-                KuroEventBus.postPrivacyChanged(false)
+                TapWhiskerEventBus.postPrivacyChanged(false)
             }
 
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
-                if (privacyGuardOn && KuroEventBus.privacyActive.get()) {
-                    KuroEventBus.postPrivacyTyping()
+                if (privacyGuardOn && TapWhiskerEventBus.privacyActive.get()) {
+                    TapWhiskerEventBus.postPrivacyTyping()
                     return
                 }
 
@@ -482,8 +482,8 @@ class KuroAccessibilityService : AccessibilityService() {
                     if (privacyGuardOn &&
                         (event.isPassword || (src != null && isPasswordNode(src, event.eventType)))
                     ) {
-                        KuroEventBus.postPrivacyChanged(true)
-                        KuroEventBus.postPrivacyTyping()
+                        TapWhiskerEventBus.postPrivacyChanged(true)
+                        TapWhiskerEventBus.postPrivacyTyping()
                         return
                     }
 
@@ -502,7 +502,7 @@ class KuroAccessibilityService : AccessibilityService() {
                             ny = (r.centerY().toFloat() / dm.heightPixels).coerceIn(0f, 1f)
                         }
                     }
-                    KuroEventBus.postScreenTap(nx, ny)
+                    TapWhiskerEventBus.postScreenTap(nx, ny)
                 } finally {
                     safeRecycle(src)
                 }
@@ -513,24 +513,24 @@ class KuroAccessibilityService : AccessibilityService() {
     override fun onKeyEvent(event: KeyEvent?): Boolean {
         if (event == null) return false
         val vk = androidKeyCodeToVk(event.keyCode) ?: return false
-        val suppressForPrivacy = KuroEventBus.privacyActive.get() && KuroPrefs.isPrivacyGuardEnabled(this)
+        val suppressForPrivacy = TapWhiskerEventBus.privacyActive.get() && TapWhiskerPrefs.isPrivacyGuardEnabled(this)
         when (event.action) {
             KeyEvent.ACTION_DOWN -> {
                 if (suppressForPrivacy) {
                     if (event.repeatCount == 0) {
-                        KuroEventBus.postPrivacyTyping()
+                        TapWhiskerEventBus.postPrivacyTyping()
                     }
                 } else {
-                    KuroEventBus.postHardwareKey(vk, true, event.repeatCount > 0)
+                    TapWhiskerEventBus.postHardwareKey(vk, true, event.repeatCount > 0)
                 }
             }
             KeyEvent.ACTION_UP -> {
                 if (!suppressForPrivacy) {
-                    KuroEventBus.postHardwareKey(vk, false, false)
+                    TapWhiskerEventBus.postHardwareKey(vk, false, false)
                 }
             }
         }
-        // Always return false so KuroCat never intercepts or blocks normal user input!
+        // Always return false so TapWhisker never intercepts or blocks normal user input!
         return false
     }
 

@@ -8,7 +8,8 @@ use tauri::{AppHandle, Emitter};
 /// Starts a lightweight background watcher that detects when the OS focus is inside a
 /// password field (Windows UI Automation `IsPassword` + Win32 `ES_PASSWORD`; macOS native
 /// `IsSecureEventInputEnabled` + `AXSecureTextField`), immediately suppressing keystroke
-/// forwarding in `input_hook` and notifying the frontend to close the cat's eyes / cover BigFish's eyes.
+/// forwarding in `input_hook` and notifying the frontend to close the cat's eyes.
+/// The manual privacy mode (`manual_privacy`) holds the same state for as long as it is on.
 pub fn start_password_privacy_watcher(
     app: AppHandle,
     settings: Arc<Mutex<AppSettings>>,
@@ -24,35 +25,36 @@ pub fn start_password_privacy_watcher(
         loop {
             std::thread::sleep(Duration::from_millis(140));
 
-            let guard_enabled = !paused_guard.load(Ordering::Relaxed)
-                && settings
-                    .lock()
-                    .map(|s| s.privacy_password_guard)
-                    .unwrap_or(true);
+            let paused = paused_guard.load(Ordering::Relaxed);
+            let (password_guard, manual_privacy) = settings
+                .lock()
+                .map(|s| (s.privacy_password_guard, s.manual_privacy))
+                .unwrap_or((true, false));
+            let guard_enabled = !paused && (password_guard || manual_privacy);
 
             if !guard_enabled {
                 if active {
                     active = false;
                     clear_streak = 0;
                     input_hook::set_password_privacy_active(false);
-                    let _ = app.emit("kuro-privacy", false);
+                    let _ = app.emit("tapwhisker-privacy", false);
                 }
                 continue;
             }
 
             #[cfg(windows)]
-            let is_pwd = win_impl::is_focused_password_field(uia.as_mut());
+            let is_pwd = manual_privacy || win_impl::is_focused_password_field(uia.as_mut());
             #[cfg(target_os = "macos")]
-            let is_pwd = mac_impl::is_focused_password_field();
+            let is_pwd = manual_privacy || mac_impl::is_focused_password_field();
             #[cfg(all(not(windows), not(target_os = "macos")))]
-            let is_pwd = false;
+            let is_pwd = manual_privacy;
 
             if is_pwd {
                 clear_streak = 0;
                 if !active {
                     active = true;
                     input_hook::set_password_privacy_active(true);
-                    let _ = app.emit("kuro-privacy", true);
+                    let _ = app.emit("tapwhisker-privacy", true);
                 }
             } else if active {
                 // Brief 2-tick (~280ms) debounce before exiting so focus flickers inside a login form don't flash open
@@ -61,7 +63,7 @@ pub fn start_password_privacy_watcher(
                     active = false;
                     clear_streak = 0;
                     input_hook::set_password_privacy_active(false);
-                    let _ = app.emit("kuro-privacy", false);
+                    let _ = app.emit("tapwhisker-privacy", false);
                 }
             }
         }
@@ -300,7 +302,7 @@ mod win_impl {
             // ES_PASSWORD (0x0020) is ONLY valid on Edit / RichEdit window classes!
             // On other Win32 controls (e.g. SysTreeView32 TVS_SHOWSELALWAYS, SysTabControl32
             // TCS_FORCELABELLEFT, Explorer/WPS widgets), bit 0x0020 has an unrelated meaning
-            // and would falsely lock KuroCat in closed-eyes password mode.
+            // and would falsely lock TapWhisker in closed-eyes password mode.
             let mut is_classic_password =
                 is_classic_edit_class(&cls_name) && (style & ES_PASSWORD) != 0 && !is_multiline;
 

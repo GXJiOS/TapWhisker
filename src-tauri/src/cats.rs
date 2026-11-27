@@ -501,49 +501,6 @@ pub fn builtin_cats() -> Vec<CatSkinConfig> {
             accent_side_color: Some("#3a84c8".to_string()),
             ..Default::default()
         },
-        CatSkinConfig {
-            id: "dafeiyu".to_string(),
-            name: "大肥鱼".to_string(),
-            emoji: Some("🐳".to_string()),
-            builtin: true,
-            fur_color: "#2957a4".to_string(),
-            fur_secondary_color: Some("#1d3269".to_string()),
-            outline_color: Some("#16203d".to_string()),
-            leg_line_color: None,
-            pattern: Some("solid".to_string()),
-            mask_color: None,
-            forehead_bridge_color: None,
-            flank_color: None,
-            belly_bib_color: None,
-            stripe_color: None,
-            calico_patch_color: None,
-            ear_outer_color: None,
-            ear_tip_color: None,
-            ear_inner_color: None,
-            ear_tuft_color: None,
-            tail_color: Some("#2957a4".to_string()),
-            tail_tip_color: Some("#5cc8ff".to_string()),
-            tail_fluffy: Some(false),
-            tail_stripes: Some(false),
-            eye_color_top: "#2563eb".to_string(),
-            eye_color_bottom: Some("#5cc8ff".to_string()),
-            pupil_color: Some("#101b36".to_string()),
-            eye_catchlight: Some(true),
-            eye_rim_color: None,
-            squint_color: Some("#1e293b".to_string()),
-            squint_glow_color: None,
-            nose_color: None,
-            mouth_color: None,
-            blush_color: Some("#ff6e94".to_string()),
-            whisker_color: None,
-            arm_color: Some("#232745".to_string()),
-            paw_color: Some("#fde7df".to_string()),
-            paw_outline_color: Some("#3d2c35".to_string()),
-            arm_crease_color: None,
-            accent_color: Some("#5cc8ff".to_string()),
-            accent_side_color: Some("#2563eb".to_string()),
-            ..Default::default()
-        },
     ]
 }
 
@@ -583,8 +540,8 @@ pub fn all_cats() -> Vec<CatSkinConfig> {
     for mut c in custom {
         c.builtin = false;
         if let Some(existing) = list.iter_mut().find(|x| x.id == c.id) {
-            // Mark overridden built-in entries as customized (`builtin = false`) so both 2D & 3D
-            // renderers and localized menu labels immediately honor the user's custom appearance.
+            // Mark overridden built-in entries as customized (`builtin = false`) so the 2D
+            // renderer and localized menu labels immediately honor the user's custom appearance.
             // Deleting the custom override via `delete_cat` restores the original built-in skin.
             *existing = c;
         } else {
@@ -939,7 +896,7 @@ pub fn cat_exists(id: &str) -> bool {
 
 pub fn cat_schema_guide() -> serde_json::Value {
     serde_json::json!({
-        "description": "KuroCat Custom Cat & Animal Skin Schema (v5.1.3). Pass any JSON to upsert_cat (with activate: true) or partially modify an existing cat with patch_cat — hot-reloads live in both 2D & 3D!",
+        "description": "TapWhisker Custom Cat & Animal Skin Schema (v5.1.3). Pass any JSON to upsert_cat (with activate: true) or partially modify an existing cat with patch_cat — hot-reloads live in both 2D & 3D!",
         "patterns": {
             "solid": "Single coat color (e.g., British Shorthair blue, white Persian, golden chinchilla, black cat, capybara)",
             "bicolor": "Ragdoll / bicolor inverted-V face mask (uses maskColor, foreheadBridgeColor, flankColor)",
@@ -999,8 +956,7 @@ pub fn cat_schema_guide() -> serde_json::Value {
             "blushScale": "Blush size multiplier (0.50..1.60, default 1.0)"
         },
         "spotsGuide": {
-            "maxIn3D": 16,
-            "units": "For 'head' and 'body': x and y are normalized (-1.0..1.0; +x right, +y down in 2D and auto-mirrored in 3D). For 'leftArm'/'rightArm': x is 0.0..1.0 shoulder-to-paw. IMPORTANT: rx and ry are in 2D canvas pixels (recommended 6..42; e.g. 14 is a medium spot, 28 is a big patch).",
+            "units": "For 'head' and 'body': x and y are normalized (-1.0..1.0; +x right, +y down). For 'leftArm'/'rightArm': x is 0.0..1.0 shoulder-to-paw. IMPORTANT: rx and ry are in 2D canvas pixels (recommended 6..42; e.g. 14 is a medium spot, 28 is a big patch).",
             "tip": "Use new custom IDs (e.g. 'bengal-tiger', 'tibetan-fox', 'my-calico') instead of built-in IDs unless you intentionally want to override a built-in skin (delete_cat resets an overridden built-in)."
         },
         "examples": {

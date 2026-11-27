@@ -2,7 +2,7 @@ use crate::config::AppSettings;
 use crate::i18n::{platform_click_through_key, t, tf};
 use crate::{
     apply_breed_and_save, apply_keyboard_layout_and_save, apply_keyboard_orientation_and_save,
-    apply_scale_and_save, apply_tail_key_mode_and_save, is_pet_visible, reset_window_position,
+    apply_scale_and_save, is_pet_visible, reset_window_position,
     set_pet_always_on_top, set_pet_visible, shutdown_pet_windows, AppState,
 };
 use std::sync::{Mutex, OnceLock};
@@ -17,6 +17,7 @@ struct TrayCheckHandles {
     click_through: CheckMenuItem<Wry>,
     key_bubbles: CheckMenuItem<Wry>,
     privacy_guard: CheckMenuItem<Wry>,
+    manual_privacy: CheckMenuItem<Wry>,
     sound_toggle: CheckMenuItem<Wry>,
     typing_sound_toggle: CheckMenuItem<Wry>,
     always_on_top: CheckMenuItem<Wry>,
@@ -57,39 +58,47 @@ fn default_tray_tooltip(lang: &str) -> String {
     t(lang, "tray.tooltip")
 }
 
+/// The current check-item handles, cloned so no lock is held while they are updated.
+fn handles_snapshot() -> Option<TrayCheckHandles> {
+    active_handles().lock().ok().and_then(|guard| guard.clone())
+}
+
+/// Updates every check item from `s`. Called from any thread: off the main thread `set_checked`
+/// waits for the main thread, so the handles are cloned out of their lock first (the main thread
+/// may be waiting for that lock while it emits a settings event).
 pub fn sync_checkmarks(s: &AppSettings) {
-    if let Ok(guard) = active_handles().lock() {
-        if let Some(h) = guard.as_ref() {
-            let _ = h.click_through.set_checked(s.click_through_locked);
-            let _ = h.key_bubbles.set_checked(s.show_key_bubbles);
-            let _ = h.privacy_guard.set_checked(s.privacy_password_guard);
-            let _ = h.sound_toggle.set_checked(s.sound_enabled);
-            let _ = h.typing_sound_toggle.set_checked(s.typing_sound_enabled);
-            let _ = h.always_on_top.set_checked(s.always_on_top);
-            let _ = h.autostart.set_checked(s.autostart);
-            let _ = h.obs_toggle.set_checked(s.obs_enabled);
-            let _ = h.obs_hide_pet.set_checked(s.obs_enabled && s.obs_hide_pet);
-            let _ = h.live_capture_toggle.set_checked(s.live_capture_enabled);
-            let _ = h
-                .live_hide_pet
-                .set_checked(s.live_capture_enabled && s.live_hide_pet);
-            let _ = h.mcp_toggle.set_checked(s.mcp_enabled);
-            let _ = h.scale_25.set_checked((s.scale - 0.25).abs() < 0.015);
-            let _ = h.scale_50.set_checked((s.scale - 0.50).abs() < 0.015);
-            let _ = h.scale_75.set_checked((s.scale - 0.75).abs() < 0.015);
-            let _ = h.scale_100.set_checked((s.scale - 1.00).abs() < 0.015);
-            let _ = h.scale_125.set_checked((s.scale - 1.25).abs() < 0.015);
-            let _ = h.scale_150.set_checked((s.scale - 1.50).abs() < 0.015);
-            let _ = h.fps_30.set_checked(s.fps_cap == 30);
-            let _ = h.fps_60.set_checked(s.fps_cap != 30);
-            let _ = h.lang_auto.set_checked(s.language == "auto");
-            let _ = h.lang_zh_cn.set_checked(s.language == "zh-CN");
-            let _ = h.lang_zh_tw.set_checked(s.language == "zh-TW");
-            let _ = h.lang_en_us.set_checked(s.language == "en-US");
-            let _ = h.lang_ja_jp.set_checked(s.language == "ja-JP");
-            let _ = h.lang_ko_kr.set_checked(s.language == "ko-KR");
-        }
-    }
+    let Some(h) = handles_snapshot() else {
+        return;
+    };
+    let _ = h.click_through.set_checked(s.click_through_locked);
+    let _ = h.key_bubbles.set_checked(s.show_key_bubbles);
+    let _ = h.privacy_guard.set_checked(s.privacy_password_guard);
+    let _ = h.manual_privacy.set_checked(s.manual_privacy);
+    let _ = h.sound_toggle.set_checked(s.sound_enabled);
+    let _ = h.typing_sound_toggle.set_checked(s.typing_sound_enabled);
+    let _ = h.always_on_top.set_checked(s.always_on_top);
+    let _ = h.autostart.set_checked(s.autostart);
+    let _ = h.obs_toggle.set_checked(s.obs_enabled);
+    let _ = h.obs_hide_pet.set_checked(s.obs_enabled && s.obs_hide_pet);
+    let _ = h.live_capture_toggle.set_checked(s.live_capture_enabled);
+    let _ = h
+        .live_hide_pet
+        .set_checked(s.live_capture_enabled && s.live_hide_pet);
+    let _ = h.mcp_toggle.set_checked(s.mcp_enabled);
+    let _ = h.scale_25.set_checked((s.scale - 0.25).abs() < 0.015);
+    let _ = h.scale_50.set_checked((s.scale - 0.50).abs() < 0.015);
+    let _ = h.scale_75.set_checked((s.scale - 0.75).abs() < 0.015);
+    let _ = h.scale_100.set_checked((s.scale - 1.00).abs() < 0.015);
+    let _ = h.scale_125.set_checked((s.scale - 1.25).abs() < 0.015);
+    let _ = h.scale_150.set_checked((s.scale - 1.50).abs() < 0.015);
+    let _ = h.fps_30.set_checked(s.fps_cap == 30);
+    let _ = h.fps_60.set_checked(s.fps_cap != 30);
+    let _ = h.lang_auto.set_checked(s.language == "auto");
+    let _ = h.lang_zh_cn.set_checked(s.language == "zh-CN");
+    let _ = h.lang_zh_tw.set_checked(s.language == "zh-TW");
+    let _ = h.lang_en_us.set_checked(s.language == "en-US");
+    let _ = h.lang_ja_jp.set_checked(s.language == "ja-JP");
+    let _ = h.lang_ko_kr.set_checked(s.language == "ko-KR");
 }
 
 fn build_tray_menu(
@@ -146,6 +155,14 @@ fn build_tray_menu(
         t(lang, "tray.privacy_guard"),
         true,
         initial.privacy_password_guard,
+        None::<&str>,
+    )?;
+    let manual_privacy = CheckMenuItem::with_id(
+        app,
+        "manual_privacy",
+        t(lang, "tray.manual_privacy"),
+        true,
+        initial.manual_privacy,
         None::<&str>,
     )?;
     let sound_toggle = CheckMenuItem::with_id(
@@ -250,7 +267,6 @@ fn build_tray_menu(
     let breed_calico = MenuItem::with_id(app, "breed_calico", t(lang, "breeds.calico"), true, None::<&str>)?;
     let breed_tuxedo = MenuItem::with_id(app, "breed_tuxedo", t(lang, "breeds.tuxedo"), true, None::<&str>)?;
     let breed_siamese = MenuItem::with_id(app, "breed_siamese", t(lang, "breeds.siamese"), true, None::<&str>)?;
-    let breed_dafeiyu = MenuItem::with_id(app, "breed_dafeiyu", t(lang, "breeds.dafeiyu"), true, None::<&str>)?;
     let breed_menu = Submenu::with_items(
         app,
         t(lang, "tray.breed_menu"),
@@ -262,7 +278,6 @@ fn build_tray_menu(
             &breed_calico,
             &breed_tuxedo,
             &breed_siamese,
-            &breed_dafeiyu,
         ],
     )?;
 
@@ -291,25 +306,9 @@ fn build_tray_menu(
         &[&kb_65, &kb_108, &kb_sep, &kb_cat, &kb_viewer],
     )?;
 
-    let tail_smart = MenuItem::with_id(app, "tail_smart", t(lang, "tray.tail_smart"), true, None::<&str>)?;
-    let tail_custom = MenuItem::with_id(app, "tail_custom", t(lang, "tray.tail_custom"), true, None::<&str>)?;
-    let tail_edge = MenuItem::with_id(app, "tail_edge", t(lang, "tray.tail_edge"), true, None::<&str>)?;
-    let tail_off = MenuItem::with_id(app, "tail_off", t(lang, "tray.tail_off"), true, None::<&str>)?;
-    let tail_sep = PredefinedMenuItem::separator(app)?;
     let tail_pick = MenuItem::with_id(app, "tail_pick_keys", t(lang, "tray.tail_pick"), true, None::<&str>)?;
-    let tail_menu = Submenu::with_items(
-        app,
-        t(lang, "tray.tail_menu"),
-        true,
-        &[
-            &tail_smart,
-            &tail_custom,
-            &tail_edge,
-            &tail_off,
-            &tail_sep,
-            &tail_pick,
-        ],
-    )?;
+    let hind_pick = MenuItem::with_id(app, "hind_pick_keys", t(lang, "tray.hind_pick"), true, None::<&str>)?;
+    let tail_menu = Submenu::with_items(app, t(lang, "tray.tail_menu"), true, &[&tail_pick, &hind_pick])?;
 
     let fps_60 = CheckMenuItem::with_id(app, "fps_60", t(lang, "tray.fps_60"), true, initial.fps_cap != 30, None::<&str>)?;
     let fps_30 = CheckMenuItem::with_id(app, "fps_30", t(lang, "tray.fps_30"), true, initial.fps_cap == 30, None::<&str>)?;
@@ -393,24 +392,13 @@ fn build_tray_menu(
             ],
         )?
     };
-    let check_update = MenuItem::with_id(
-        app,
-        "check_update",
-        tf(
-            lang,
-            "tray.check_update",
-            &[("ver", crate::updater::CURRENT_VERSION.to_string())],
-        ),
-        true,
-        None::<&str>,
-    )?;
     let quit = MenuItem::with_id(app, "quit", t(lang, "tray.quit"), true, None::<&str>)?;
 
     let interact_menu = Submenu::with_items(
         app,
         t(lang, "tray.interact_menu"),
         true,
-        &[&privacy_guard, &key_bubbles, &sound_toggle, &typing_sound_toggle, &always_on_top],
+        &[&privacy_guard, &manual_privacy, &key_bubbles, &sound_toggle, &typing_sound_toggle, &always_on_top],
     )?;
 
     let sys_sep = PredefinedMenuItem::separator(app)?;
@@ -481,7 +469,6 @@ fn build_tray_menu(
             &obs_menu,
             &system_menu,
             &sep2,
-            &check_update,
             &quit,
         ],
     )?;
@@ -502,7 +489,6 @@ fn build_tray_menu(
             &obs_menu,
             &system_menu,
             &sep2,
-            &check_update,
             &quit,
         ],
     )?;
@@ -523,7 +509,6 @@ fn build_tray_menu(
             &obs_menu,
             &system_menu,
             &sep2,
-            &check_update,
             &quit,
         ],
     )?;
@@ -533,6 +518,7 @@ fn build_tray_menu(
         click_through,
         key_bubbles,
         privacy_guard,
+        manual_privacy,
         sound_toggle,
         typing_sound_toggle,
         always_on_top,
@@ -569,10 +555,10 @@ pub fn refresh_tray_language(app: &AppHandle) {
         if let Ok(mut guard) = active_handles().lock() {
             *guard = Some(new_handles);
         }
-        if let Some(tray) = app.tray_by_id("kuro-tray") {
+        if let Some(tray) = app.tray_by_id("tapwhisker-tray") {
             let _ = tray.set_menu(Some(new_menu));
             let tip = if paused {
-                format!("KuroCat ({})", t(&settings.language, "tray.pause_guard"))
+                format!("TapWhisker ({})", t(&settings.language, "tray.pause_guard"))
             } else {
                 default_tray_tooltip(&settings.language)
             };
@@ -590,7 +576,7 @@ fn apply_language_and_save(app: &AppHandle, raw_lang: &str) {
         s.clone()
     };
     refresh_tray_language(app);
-    let _ = app.emit("kuro-settings", updated);
+    let _ = app.emit("tapwhisker-settings", updated);
 }
 
 fn apply_fps_cap_and_save(app: &AppHandle, cap: u16) {
@@ -602,7 +588,7 @@ fn apply_fps_cap_and_save(app: &AppHandle, cap: u16) {
         s.clone()
     };
     sync_checkmarks(&updated);
-    let _ = app.emit("kuro-settings", updated);
+    let _ = app.emit("tapwhisker-settings", updated);
 }
 
 pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
@@ -614,13 +600,13 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
     let icon = Image::from_bytes(include_bytes!("../icons/tray-icon.png"))?;
 
     // Keep tray checkmarks synchronized when settings change from right-click menu, toast, or MCP.
-    app.listen("kuro-settings", move |ev| {
+    app.listen("tapwhisker-settings", move |ev| {
         if let Ok(s) = serde_json::from_str::<AppSettings>(ev.payload()) {
             sync_checkmarks(&s);
         }
     });
 
-    TrayIconBuilder::with_id("kuro-tray")
+    TrayIconBuilder::with_id("tapwhisker-tray")
         .icon(icon)
         .tooltip(default_tray_tooltip(&initial.language))
         .menu(&menu)
@@ -639,10 +625,8 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         .paused_guard
                         .store(false, std::sync::atomic::Ordering::SeqCst);
                     crate::input_hook::set_hooks_paused(false);
-                    if let Ok(guard) = active_handles().lock() {
-                        if let Some(h) = guard.as_ref() {
-                            let _ = h.pause_guard.set_checked(false);
-                        }
+                    if let Some(h) = handles_snapshot() {
+                        let _ = h.pause_guard.set_checked(false);
                     }
                     let lang = state.settings.lock().unwrap().language.clone();
                     let _ = tray.set_tooltip(Some(default_tray_tooltip(&lang)));
@@ -656,7 +640,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                             s.live_hide_pet = false;
                             crate::config::save_settings(&s);
                             sync_checkmarks(&s);
-                            let _ = app.emit("kuro-settings", s.clone());
+                            let _ = app.emit("tapwhisker-settings", s.clone());
                         }
                     }
                     set_pet_visible(app, next_vis);
@@ -672,13 +656,11 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                             .paused_guard
                             .store(false, std::sync::atomic::Ordering::SeqCst);
                         crate::input_hook::set_hooks_paused(false);
-                        if let Ok(guard) = active_handles().lock() {
-                            if let Some(h) = guard.as_ref() {
-                                let _ = h.pause_guard.set_checked(false);
-                            }
+                        if let Some(h) = handles_snapshot() {
+                            let _ = h.pause_guard.set_checked(false);
                         }
                         let lang = state.settings.lock().unwrap().language.clone();
-                        if let Some(tray) = app.tray_by_id("kuro-tray") {
+                        if let Some(tray) = app.tray_by_id("tapwhisker-tray") {
                             let _ = tray.set_tooltip(Some(default_tray_tooltip(&lang)));
                         }
                         set_pet_visible(app, true);
@@ -691,7 +673,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                                 s.live_hide_pet = false;
                                 crate::config::save_settings(&s);
                                 sync_checkmarks(&s);
-                                let _ = app.emit("kuro-settings", s.clone());
+                                let _ = app.emit("tapwhisker-settings", s.clone());
                             }
                         }
                         set_pet_visible(app, next_vis);
@@ -705,15 +687,13 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         .paused_guard
                         .store(next, std::sync::atomic::Ordering::SeqCst);
                     crate::input_hook::set_hooks_paused(next);
-                    if let Ok(guard) = active_handles().lock() {
-                        if let Some(h) = guard.as_ref() {
-                            let _ = h.pause_guard.set_checked(next);
-                        }
+                    if let Some(h) = handles_snapshot() {
+                        let _ = h.pause_guard.set_checked(next);
                     }
                     let lang = state.settings.lock().unwrap().language.clone();
-                    if let Some(tray) = app.tray_by_id("kuro-tray") {
+                    if let Some(tray) = app.tray_by_id("tapwhisker-tray") {
                         let tip = if next {
-                            format!("KuroCat ({})", t(&lang, "tray.pause_guard"))
+                            format!("TapWhisker ({})", t(&lang, "tray.pause_guard"))
                         } else {
                             default_tray_tooltip(&lang)
                         };
@@ -735,7 +715,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         s.clone()
                     };
                     sync_checkmarks(&updated);
-                    let _ = app.emit("kuro-settings", updated);
+                    let _ = app.emit("tapwhisker-settings", updated);
                 }
                 "key_bubbles" => {
                     let updated = {
@@ -745,7 +725,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         s.clone()
                     };
                     sync_checkmarks(&updated);
-                    let _ = app.emit("kuro-settings", updated);
+                    let _ = app.emit("tapwhisker-settings", updated);
                 }
                 "privacy_guard" => {
                     let updated = {
@@ -755,7 +735,17 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         s.clone()
                     };
                     sync_checkmarks(&updated);
-                    let _ = app.emit("kuro-settings", updated);
+                    let _ = app.emit("tapwhisker-settings", updated);
+                }
+                "manual_privacy" => {
+                    let updated = {
+                        let mut s = state.settings.lock().unwrap();
+                        s.manual_privacy = !s.manual_privacy;
+                        crate::config::save_settings(&s);
+                        s.clone()
+                    };
+                    sync_checkmarks(&updated);
+                    let _ = app.emit("tapwhisker-settings", updated);
                 }
                 "sound_toggle" => {
                     let updated = {
@@ -765,7 +755,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         s.clone()
                     };
                     sync_checkmarks(&updated);
-                    let _ = app.emit("kuro-settings", updated);
+                    let _ = app.emit("tapwhisker-settings", updated);
                 }
                 "typing_sound_toggle" => {
                     let updated = {
@@ -775,7 +765,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         s.clone()
                     };
                     sync_checkmarks(&updated);
-                    let _ = app.emit("kuro-settings", updated);
+                    let _ = app.emit("tapwhisker-settings", updated);
                 }
                 "always_on_top" => {
                     let (on_top, updated) = {
@@ -787,7 +777,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     };
                     sync_checkmarks(&updated);
                     set_pet_always_on_top(app, on_top);
-                    let _ = app.emit("kuro-settings", updated);
+                    let _ = app.emit("tapwhisker-settings", updated);
                 }
                 "autostart" => {
                     let mut s = state.settings.lock().unwrap();
@@ -798,7 +788,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         let updated = s.clone();
                         drop(s);
                         sync_checkmarks(&updated);
-                        let _ = app.emit("kuro-settings", updated);
+                        let _ = app.emit("tapwhisker-settings", updated);
                     }
                 }
                 "obs_toggle" => {
@@ -822,7 +812,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     {
                         set_pet_visible(app, true);
                     }
-                    let _ = app.emit("kuro-settings", updated);
+                    let _ = app.emit("tapwhisker-settings", updated);
                 }
                 "obs_hide_pet" => {
                     let (port, updated) = {
@@ -843,7 +833,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     if !state.paused_guard.load(std::sync::atomic::Ordering::Relaxed) {
                         set_pet_visible(app, !crate::should_hide_desktop_pet(&updated));
                     }
-                    let _ = app.emit("kuro-settings", updated);
+                    let _ = app.emit("tapwhisker-settings", updated);
                 }
                 "obs_open_browser" => {
                     let (port, enabled_changed, updated) = {
@@ -861,7 +851,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     crate::obs::sync_obs_server(app, true, port);
                     if enabled_changed {
                         sync_checkmarks(&updated);
-                        let _ = app.emit("kuro-settings", updated);
+                        let _ = app.emit("tapwhisker-settings", updated);
                     }
                     crate::updater::open_url_in_browser(&crate::obs::obs_url(port));
                 }
@@ -888,7 +878,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     {
                         set_pet_visible(app, !next_hide);
                     }
-                    let _ = app.emit("kuro-settings", updated);
+                    let _ = app.emit("tapwhisker-settings", updated);
                 }
                 "live_hide_pet" => {
                     let (was_enabled, updated) = {
@@ -916,7 +906,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     if !state.paused_guard.load(std::sync::atomic::Ordering::Relaxed) {
                         set_pet_visible(app, !crate::should_hide_desktop_pet(&updated));
                     }
-                    let _ = app.emit("kuro-settings", updated);
+                    let _ = app.emit("tapwhisker-settings", updated);
                 }
                 "mcp_toggle" => {
                     let updated = {
@@ -930,7 +920,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         s.clone()
                     };
                     sync_checkmarks(&updated);
-                    let _ = app.emit("kuro-settings", updated);
+                    let _ = app.emit("tapwhisker-settings", updated);
                 }
                 "breed_black" => apply_breed_and_save(app, "black"),
                 "breed_ragdoll" => apply_breed_and_save(app, "ragdoll"),
@@ -938,7 +928,6 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                 "breed_calico" => apply_breed_and_save(app, "calico"),
                 "breed_tuxedo" => apply_breed_and_save(app, "tuxedo"),
                 "breed_siamese" => apply_breed_and_save(app, "siamese"),
-                "breed_dafeiyu" => apply_breed_and_save(app, "dafeiyu"),
                 "scale_25" => apply_scale_and_save(app, 0.25),
                 "scale_50" => apply_scale_and_save(app, 0.5),
                 "scale_75" => apply_scale_and_save(app, 0.75),
@@ -949,13 +938,10 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                 "kb_108" => apply_keyboard_layout_and_save(app, "108"),
                 "kb_cat" => apply_keyboard_orientation_and_save(app, "cat"),
                 "kb_viewer" => apply_keyboard_orientation_and_save(app, "viewer"),
-                "tail_smart" => apply_tail_key_mode_and_save(app, "smart"),
-                "tail_custom" => apply_tail_key_mode_and_save(app, "custom"),
-                "tail_edge" => apply_tail_key_mode_and_save(app, "edge"),
-                "tail_off" => apply_tail_key_mode_and_save(app, "off"),
-                "tail_pick_keys" => {
+                "tail_pick_keys" | "hind_pick_keys" => {
                     set_pet_visible(app, true);
-                    let _ = app.emit("kuro-open-tail-picker", ());
+                    let target = if event.id().as_ref() == "hind_pick_keys" { "hind" } else { "tail" };
+                    let _ = app.emit("tapwhisker-open-key-picker", target);
                 }
                 "fps_60" => apply_fps_cap_and_save(app, 0),
                 "fps_30" => apply_fps_cap_and_save(app, 30),
@@ -993,7 +979,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     let lang = state.settings.lock().unwrap().language.clone();
                     set_pet_visible(app, true);
                     let _ = app_clone.emit(
-                        "kuro-update-status",
+                        "tapwhisker-update-status",
                         crate::updater::UpdateProgressEvent {
                             stage: "checking".to_string(),
                             message: t(&lang, "toast.checking"),
@@ -1014,7 +1000,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                                 )
                             };
                             let _ = app_clone.emit(
-                                "kuro-update-status",
+                                "tapwhisker-update-status",
                                 crate::updater::UpdateProgressEvent {
                                     stage: stage.to_string(),
                                     message: msg,
@@ -1024,7 +1010,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         }
                         Err(err) => {
                             let _ = app_clone.emit(
-                                "kuro-update-status",
+                                "tapwhisker-update-status",
                                 crate::updater::UpdateProgressEvent {
                                     stage: "error".to_string(),
                                     message: err,

@@ -1,9 +1,13 @@
 import './style.css';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { DEFAULT_TAIL_KEY_IDS, type KeyboardOrientation, type TailKeyMode } from './catEngine';
+import type { KeyboardOrientation } from './catEngine';
+import { DEFAULT_HIND_KEY_IDS, DEFAULT_TAIL_KEY_IDS } from './keyRouting';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
 import type { KeyboardLayoutId } from './keyboardLayout';
+import { AccessoryCard } from './menuAccessories';
+import { attachLongPressDelete } from './menuLongPressDelete';
+import { KeyboardThemeCard } from './menuKeyboardThemes';
 import {
   applyDomTranslations,
   isMacPlatform,
@@ -30,19 +34,34 @@ interface AppSettings {
   keyboardLayout: KeyboardLayoutId;
   keyboardOrientation: KeyboardOrientation;
   privacyPasswordGuard: boolean;
-  tailKeyMode: TailKeyMode;
   tailKeyIds: string[];
+  hindKeyIds?: string[];
   obsEnabled: boolean;
   obsPort: number;
   obsHidePet: boolean;
   liveCaptureEnabled?: boolean;
   liveChromaColor?: 'blue' | 'green' | 'magenta';
   liveHidePet?: boolean;
-  renderMode?: '2d' | '3d';
-  collarColor?: 'none' | 'red' | 'blue' | 'pink' | 'green';
   headphoneMode?: 'auto' | 'on' | 'off';
   fpsCap?: number;
   language?: string;
+  workshopSkinId?: string | null;
+  keyboardThemeId?: string | null;
+  workshopAccessoryIds?: string[];
+  manualPrivacy?: boolean;
+}
+
+interface WorkshopSkinMeta {
+  id: string;
+  name: string;
+  author: string;
+  bytes: number;
+  importedAt: number;
+}
+
+interface WorkshopImportOutcome {
+  skin: WorkshopSkinMeta;
+  duplicate: boolean;
 }
 
 interface UpdateInfo {
@@ -89,16 +108,14 @@ let settings: AppSettings = {
   keyboardLayout: '65',
   keyboardOrientation: 'cat',
   privacyPasswordGuard: true,
-  tailKeyMode: 'smart',
   tailKeyIds: [...DEFAULT_TAIL_KEY_IDS],
+  hindKeyIds: [...DEFAULT_HIND_KEY_IDS],
   obsEnabled: false,
   obsPort: 27421,
   obsHidePet: false,
   liveCaptureEnabled: false,
   liveChromaColor: 'blue',
   liveHidePet: false,
-  renderMode: '3d',
-  collarColor: 'none',
   headphoneMode: 'off',
   fpsCap: 0,
   language: 'auto',
@@ -108,23 +125,38 @@ let catList: CatSkinConfig[] = [...DEFAULT_BUILTIN_CATS];
 let resolvedBackendLocale: string | null = null;
 let sliderDragging = false;
 let opacitySliderDragging = false;
-let currentAppVersion = '5.1.3';
+let currentAppVersion = '0.1.0';
 let cachedUpdateInfo: UpdateInfo | null = null;
 let updateBusy = false;
 let activeTab: MenuTabId = 'appearance';
 let settingsPatchSeq = 0;
 let adminStatus: AdminStatus = { supported: false, elevated: false, macInputDiag: false };
+let workshopSkins: WorkshopSkinMeta[] = [];
+let workshopImportBusy = false;
+/**
+ * Counts selection actions sent from this window (select, or a settings patch that clears the
+ * workshop skin). A reply sets `workshopSkinId` only when it answers the newest action, so a
+ * late reply or reload can never outlive the user's latest choice.
+ */
+let workshopSelectionSeq = 0;
 
 const menuEl = document.getElementById('context-menu') as HTMLDivElement;
 const tabBodyEl = document.getElementById('menu-tab-body') as HTMLDivElement | null;
 const breedPillsEl = document.getElementById('breed-pills') as HTMLDivElement;
+const workshopPillsEl = document.getElementById('workshop-pills') as HTMLDivElement | null;
+const workshopStatusEl = document.getElementById('workshop-status') as HTMLDivElement | null;
+const workshopFileInputEl = document.getElementById('workshop-file-input') as HTMLInputElement | null;
+/** The card's import button: imports a skin or a keyboard theme, by the open list. */
+const btnWorkshopImportEl = document.getElementById('btn-dress-import') as HTMLButtonElement | null;
+const kbThemePillsEl = document.getElementById('kbtheme-pills');
+const kbThemeStatusEl = document.getElementById('kbtheme-status');
+const kbThemeFileInputEl = document.getElementById('kbtheme-file-input') as HTMLInputElement | null;
 const scaleSliderEl = document.getElementById('scale-slider') as HTMLInputElement;
 const scaleValueEl = document.getElementById('scale-value') as HTMLButtonElement;
 const opacitySliderEl = document.getElementById('opacity-slider') as HTMLInputElement | null;
 const opacityValueEl = document.getElementById('opacity-value') as HTMLButtonElement | null;
-const tailModeBadgeEl = document.getElementById('tail-mode-badge') as HTMLSpanElement;
-const tailKeysCountEl = document.getElementById('tail-keys-count') as HTMLSpanElement;
-const btnOpenTailPickerEl = document.getElementById('btn-open-tail-picker') as HTMLButtonElement | null;
+const tailKeysCountEl = document.getElementById('tail-keys-count') as HTMLSpanElement | null;
+const hindKeysCountEl = document.getElementById('hind-keys-count') as HTMLSpanElement | null;
 const langSelectEl = document.getElementById('lang-select') as HTMLSelectElement | null;
 const btnHeaderAdminEl = document.getElementById('btn-header-admin') as HTMLButtonElement | null;
 const btnRestartAdminEl = document.getElementById('btn-restart-admin') as HTMLButtonElement | null;
@@ -154,7 +186,253 @@ function formatHeaderCatName(cat: CatSkinConfig): string {
     cat.emoji && displayName.startsWith(cat.emoji)
       ? displayName.slice(cat.emoji.length).trimStart()
       : displayName;
-  return `${emoji} KuroCat · ${bareName}`;
+  return `${emoji} TapWhisker · ${bareName}`;
+}
+
+function activeWorkshopSkin(): WorkshopSkinMeta | null {
+  const id = settings.workshopSkinId;
+  return id ? workshopSkins.find((s) => s.id === id) ?? null : null;
+}
+
+/** Rendered skin thumbnails (data URLs) by skin id, kept while the menu window lives. */
+const skinThumbs = new Map<string, string>();
+const skinThumbQueue: Array<{ id: string; img: HTMLImageElement }> = [];
+const SKIN_THUMB_PARALLEL = 3;
+let skinThumbsRunning = 0;
+
+/** Queues a skin tile's thumbnail once it scrolls into the visible part of the list. */
+const skinThumbObserver =
+  workshopPillsEl &&
+  new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        skinThumbObserver?.unobserve(entry.target);
+        const job = (entry.target as HTMLElement & { thumbJob?: { id: string; img: HTMLImageElement } }).thumbJob;
+        if (job) skinThumbQueue.push(job);
+      }
+      pumpSkinThumbs();
+    },
+    { root: workshopPillsEl, rootMargin: '80px' },
+  );
+
+/** Draws queued skin thumbnails locally from the stored skin files, a few at a time. */
+function pumpSkinThumbs(): void {
+  while (skinThumbsRunning < SKIN_THUMB_PARALLEL && skinThumbQueue.length > 0) {
+    const job = skinThumbQueue.shift();
+    if (!job) break;
+    skinThumbsRunning++;
+    void (async () => {
+      try {
+        let url = skinThumbs.get(job.id);
+        if (!url) {
+          const [mod, text] = await Promise.all([
+            import('./workshop/workshopEngine'),
+            invoke<string>('get_workshop_skin', { id: job.id }),
+          ]);
+          const parsed = mod.parseWorkshopSkin(text);
+          if (!parsed.ok) return;
+          url = await mod.renderWorkshopThumbnail(parsed.skin, 0.8);
+          skinThumbs.set(job.id, url);
+        }
+        job.img.src = url;
+        job.img.hidden = false;
+      } catch {
+        // the tile keeps its placeholder
+      } finally {
+        skinThumbsRunning--;
+        pumpSkinThumbs();
+      }
+    })();
+  }
+}
+
+function renderWorkshopPills(): void {
+  if (!workshopPillsEl) return;
+  workshopPillsEl.textContent = '';
+  skinThumbObserver?.disconnect();
+  skinThumbQueue.length = 0;
+  if (workshopSkins.length === 0) {
+    const empty = document.createElement('span');
+    empty.className = 'setting-label thumb-empty';
+    empty.textContent = t('menu.workshop_empty');
+    workshopPillsEl.appendChild(empty);
+    return;
+  }
+  for (const skin of workshopSkins) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'thumb-tile skin-tile';
+    btn.dataset.workshopskin = skin.id;
+    btn.title = skin.author ? `${skin.name} · ${skin.author}` : skin.name;
+    btn.setAttribute('aria-label', skin.name);
+    btn.classList.toggle('active', skin.id === settings.workshopSkinId);
+    const img = document.createElement('img');
+    img.alt = '';
+    const cached = skinThumbs.get(skin.id);
+    if (cached) {
+      img.src = cached;
+    } else {
+      img.hidden = true;
+      (btn as HTMLButtonElement & { thumbJob?: { id: string; img: HTMLImageElement } }).thumbJob = { id: skin.id, img };
+      skinThumbObserver?.observe(btn);
+    }
+    btn.appendChild(img);
+    attachLongPressDelete(btn, () => deleteWorkshopSkin(skin));
+    workshopPillsEl.appendChild(btn);
+  }
+}
+
+async function deleteWorkshopSkin(skin: WorkshopSkinMeta): Promise<void> {
+  try {
+    const list = await invoke<WorkshopSkinMeta[]>('delete_workshop_skin', { id: skin.id });
+    workshopSkins = Array.isArray(list) ? list : workshopSkins.filter((s) => s.id !== skin.id);
+    if (settings.workshopSkinId === skin.id) settings = { ...settings, workshopSkinId: null };
+    syncUI();
+    showWorkshopStatus('ok', t('menu.item_deleted', { name: skin.name }));
+  } catch (err) {
+    const { code, detail } = workshopErrorFrom(err);
+    showWorkshopStatus('error', describeWorkshopError(code, detail));
+  }
+}
+
+type WorkshopStatusKind = 'busy' | 'ok' | 'error';
+
+function showWorkshopStatus(kind: WorkshopStatusKind, text: string, retry?: () => void): void {
+  if (!workshopStatusEl) return;
+  workshopStatusEl.textContent = '';
+  const label = document.createElement('span');
+  label.textContent = text;
+  workshopStatusEl.appendChild(label);
+  workshopStatusEl.style.color =
+    kind === 'error' ? '#ff8a8a' : kind === 'ok' ? '#9be37a' : '#b7c0ce';
+  if (retry) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'scale-value-btn';
+    btn.style.marginLeft = '6px';
+    btn.textContent = t('menu.workshop_retry');
+    btn.addEventListener('click', retry, { once: true });
+    workshopStatusEl.appendChild(btn);
+  }
+  workshopStatusEl.hidden = false;
+}
+
+const WORKSHOP_ERROR_CODES = new Set([
+  'tooLarge',
+  'invalidJson',
+  'unsupportedVersion',
+  'invalidSkin',
+  'renderFailed',
+  'saveFailed',
+  'notFound',
+  'deleteFailed',
+]);
+
+function describeWorkshopError(code: string, detail: string): string {
+  const key = WORKSHOP_ERROR_CODES.has(code) ? code : 'unknown';
+  const head = t(`menu.workshop_err_${key}`);
+  return detail ? `${head}（${detail}）` : head;
+}
+
+function workshopErrorFrom(err: unknown): { code: string; detail: string } {
+  if (err && typeof err === 'object' && 'code' in err) {
+    const e = err as { code?: unknown; detail?: unknown };
+    return { code: String(e.code ?? ''), detail: typeof e.detail === 'string' ? e.detail : '' };
+  }
+  return { code: 'unknown', detail: err instanceof Error ? err.message : String(err ?? '') };
+}
+
+async function refreshWorkshopSkins(): Promise<void> {
+  try {
+    const list = await invoke<WorkshopSkinMeta[]>('list_workshop_skins');
+    workshopSkins = Array.isArray(list) ? list : [];
+  } catch {
+    workshopSkins = [];
+  }
+  syncUI();
+}
+
+/** Selects a workshop skin (or the regular cat with `null`). Returns false when the backend refused. */
+async function selectWorkshopSkin(id: string | null): Promise<boolean> {
+  const selectionSeq = ++workshopSelectionSeq;
+  try {
+    // Take only the selection from the reply: other fields in it may predate settings patches
+    // this window has already applied optimistically.
+    const updated = await invoke<AppSettings>('select_workshop_skin', { id });
+    if (selectionSeq === workshopSelectionSeq) {
+      settings = { ...settings, workshopSkinId: updated.workshopSkinId ?? null };
+      syncUI();
+    }
+    return true;
+  } catch (err) {
+    const { code, detail } = workshopErrorFrom(err);
+    showWorkshopStatus('error', describeWorkshopError(code, detail));
+    return false;
+  }
+}
+
+async function saveWorkshopSkin(text: string, downgradedStyle: string | null): Promise<void> {
+  let outcome: WorkshopImportOutcome;
+  try {
+    outcome = await invoke<WorkshopImportOutcome>('import_workshop_skin', { content: text });
+  } catch (err) {
+    const { code, detail } = workshopErrorFrom(err);
+    const retry = code === 'saveFailed' ? () => void runWorkshopImport(() => saveWorkshopSkin(text, downgradedStyle)) : undefined;
+    showWorkshopStatus('error', describeWorkshopError(code, detail), retry);
+    return;
+  }
+  if (!workshopSkins.some((s) => s.id === outcome.skin.id)) {
+    workshopSkins = [...workshopSkins, outcome.skin];
+  }
+  if (!(await selectWorkshopSkin(outcome.skin.id))) return;
+  const vars = { name: outcome.skin.name };
+  let message = outcome.duplicate ? t('menu.workshop_duplicate', vars) : t('menu.workshop_imported', vars);
+  if (downgradedStyle) {
+    message += ` ${t('menu.workshop_style_downgraded', { style: downgradedStyle })}`;
+  }
+  showWorkshopStatus('ok', message);
+}
+
+async function runWorkshopImport(task: () => Promise<void>): Promise<void> {
+  if (workshopImportBusy) return;
+  workshopImportBusy = true;
+  if (btnWorkshopImportEl) btnWorkshopImportEl.disabled = true;
+  showWorkshopStatus('busy', t('menu.workshop_importing'));
+  try {
+    await task();
+  } catch (err) {
+    const { code, detail } = workshopErrorFrom(err);
+    showWorkshopStatus('error', describeWorkshopError(code, detail));
+  } finally {
+    workshopImportBusy = false;
+    if (btnWorkshopImportEl) btnWorkshopImportEl.disabled = false;
+  }
+}
+
+/** FileReader keeps import working on the Safari 13 WebView the build still targets. */
+function readFileText(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+    reader.readAsText(file);
+  });
+}
+
+async function importWorkshopFile(file: File): Promise<void> {
+  const mod = await import('./workshop/workshopEngine');
+  if (file.size > mod.WORKSHOP_MAX_BYTES) {
+    showWorkshopStatus('error', describeWorkshopError('tooLarge', `${file.size} bytes`));
+    return;
+  }
+  const text = await readFileText(file);
+  const parsed = mod.parseWorkshopSkin(text);
+  if (!parsed.ok) {
+    showWorkshopStatus('error', describeWorkshopError(parsed.code, parsed.detail));
+    return;
+  }
+  await saveWorkshopSkin(text, parsed.downgradedStyle);
 }
 
 function switchTab(nextTab: MenuTabId): void {
@@ -184,7 +462,8 @@ function renderFooterUpdateState(customLabel?: string, ready = false): void {
   } else if (cachedUpdateInfo?.hasUpdate) {
     hint.textContent = `⬆ ${t('menu.update_ready', { ver: cachedUpdateInfo.latestVersion })}`;
   } else {
-    hint.textContent = t('menu.check_update', { ver: currentAppVersion });
+    // No TapWhisker release feed yet: the footer shows the version and checks nothing.
+    hint.textContent = `TapWhisker v${currentAppVersion}`;
   }
 }
 
@@ -235,7 +514,7 @@ function renderBreedPills(): void {
     btn.title = label;
     const accent = cat.accentColor || (cat.id === 'ragdoll' ? '#7ac7ff' : '#c8f538');
     btn.style.setProperty('--pill-accent', accent);
-    btn.classList.toggle('active', cat.id === settings.catBreed);
+    btn.classList.toggle('active', !settings.workshopSkinId && cat.id === settings.catBreed);
     breedPillsEl.appendChild(btn);
   }
 }
@@ -247,6 +526,80 @@ function setToggleSwitch(id: string, on: boolean): void {
   el.setAttribute('aria-checked', on ? 'true' : 'false');
 }
 
+const kbThemeCard =
+  kbThemePillsEl && kbThemeStatusEl && kbThemeFileInputEl
+    ? new KeyboardThemeCard(
+        {
+          pills: kbThemePillsEl,
+          status: kbThemeStatusEl,
+          fileInput: kbThemeFileInputEl,
+        },
+        (updated) => {
+          settings = { ...settings, keyboardThemeId: updated.keyboardThemeId ?? null };
+          syncUI();
+        },
+      )
+    : null;
+
+const accessoryPillsEl = document.getElementById('accessory-pills');
+const accessoryStatusEl = document.getElementById('accessory-status');
+const accessoryHintEl = document.getElementById('accessory-hint');
+const accessoryCard =
+  accessoryPillsEl && accessoryStatusEl && accessoryHintEl
+    ? new AccessoryCard({ pills: accessoryPillsEl, status: accessoryStatusEl, hint: accessoryHintEl }, (updated) => {
+        settings = { ...settings, workshopAccessoryIds: updated.workshopAccessoryIds ?? [] };
+      })
+    : null;
+
+type DressTab = 'skins' | 'keyboards' | 'accessories';
+const DRESS_TAB_KEY = 'tapwhisker.menuDressTab';
+
+function readDressTab(): DressTab {
+  try {
+    const saved = localStorage.getItem(DRESS_TAB_KEY);
+    if (saved === 'keyboards' || saved === 'accessories') return saved;
+  } catch {
+    // first tab
+  }
+  return 'skins';
+}
+
+/** The list the looks card shows: skins, keyboard themes or accessories (remembered per menu). */
+let dressTab: DressTab = readDressTab();
+
+function showDressTab(tab: DressTab): void {
+  dressTab = tab;
+  try {
+    localStorage.setItem(DRESS_TAB_KEY, tab);
+  } catch {
+    // not remembered
+  }
+  document.querySelectorAll<HTMLButtonElement>('[data-dresstab]').forEach((btn) => {
+    const on = btn.dataset.dresstab === tab;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  document.querySelectorAll<HTMLElement>('[data-dresspanel]').forEach((panel) => {
+    panel.hidden = panel.dataset.dresspanel !== tab;
+  });
+  // Accessories come only from the plaza.
+  if (btnWorkshopImportEl) btnWorkshopImportEl.hidden = tab === 'accessories';
+}
+
+document.querySelectorAll<HTMLButtonElement>('[data-dresstab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = btn.dataset.dresstab;
+    if (tab === 'skins' || tab === 'keyboards' || tab === 'accessories') showDressTab(tab);
+  });
+});
+showDressTab(dressTab);
+
+document.getElementById('btn-dress-plaza')?.addEventListener('click', () => {
+  void invoke('open_plaza_window', { tab: dressTab }).catch((err) => {
+    console.warn('[plaza] could not open the window:', err);
+  });
+});
+
 function syncUI(): void {
   setActiveLocale(settings.language, resolvedBackendLocale);
   applyDomTranslations();
@@ -256,6 +609,7 @@ function syncUI(): void {
   }
 
   setToggleSwitch('sw-privacy', settings.privacyPasswordGuard !== false);
+  setToggleSwitch('sw-manual-privacy', settings.manualPrivacy === true);
   setToggleSwitch('sw-bubbles', settings.showKeyBubbles);
   setToggleSwitch('sw-lock', settings.clickThroughLocked);
   setToggleSwitch('sw-sound', settings.soundEnabled);
@@ -367,59 +721,25 @@ function syncUI(): void {
     langSelectEl.value = langSetting;
   }
 
-  const tailMode: TailKeyMode =
-    settings.tailKeyMode === 'custom' ||
-    settings.tailKeyMode === 'edge' ||
-    settings.tailKeyMode === 'off'
-      ? settings.tailKeyMode
-      : 'smart';
-  const tailIds = Array.isArray(settings.tailKeyIds) ? settings.tailKeyIds : [...DEFAULT_TAIL_KEY_IDS];
-  document.querySelectorAll<HTMLButtonElement>('[data-tailmode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.tailmode === tailMode);
-  });
-  if (tailModeBadgeEl) {
-    tailModeBadgeEl.textContent = t(`menu.tail_badge_${tailMode}`);
-  }
+  const keyCountLabel = (ids: readonly string[]) =>
+    ids.length > 0 ? t('menu.tail_keys_count', { count: ids.length }) : t('menu.keys_off');
   if (tailKeysCountEl) {
-    tailKeysCountEl.textContent = t('menu.tail_keys_count', { count: tailIds.length });
+    tailKeysCountEl.textContent = keyCountLabel(
+      Array.isArray(settings.tailKeyIds) ? settings.tailKeyIds : DEFAULT_TAIL_KEY_IDS,
+    );
   }
-  if (btnOpenTailPickerEl) {
-    btnOpenTailPickerEl.classList.toggle('hidden', tailMode !== 'custom');
+  if (hindKeysCountEl) {
+    hindKeysCountEl.textContent = keyCountLabel(
+      Array.isArray(settings.hindKeyIds) ? settings.hindKeyIds : DEFAULT_HIND_KEY_IDS,
+    );
   }
 
   const activeCat = catList.find((c) => c.id === settings.catBreed) ?? catList[0];
   renderBreedPills();
-
-  const renderMode = settings.renderMode === '2d' ? '2d' : '3d';
-  const collarColor =
-    settings.collarColor === 'red' ||
-    settings.collarColor === 'blue' ||
-    settings.collarColor === 'pink' ||
-    settings.collarColor === 'green'
-      ? settings.collarColor
-      : 'none';
-  document.querySelectorAll<HTMLButtonElement>('[data-rendermode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.rendermode === renderMode);
-  });
-  document.querySelectorAll<HTMLButtonElement>('[data-collar]').forEach((btn) => {
-    const isActive = btn.dataset.collar === collarColor;
-    btn.classList.toggle('active', isActive);
-    btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
-  });
-
-  const isDafeiyu = settings.catBreed === 'dafeiyu';
-  const styleCardEl = document.getElementById('style-card');
-  if (styleCardEl) {
-    styleCardEl.classList.toggle('hidden', isDafeiyu);
-  }
-  const renderModeRowEl = document.getElementById('render-mode-row');
-  if (renderModeRowEl) {
-    renderModeRowEl.classList.toggle('hidden', isDafeiyu);
-  }
-  const collarRowEl = document.getElementById('collar-row');
-  if (collarRowEl) {
-    collarRowEl.classList.toggle('hidden', renderMode === '2d' || isDafeiyu);
-  }
+  renderWorkshopPills();
+  kbThemeCard?.setSelected(settings.keyboardThemeId);
+  accessoryCard?.setState(settings.workshopAccessoryIds, Boolean(settings.workshopSkinId));
+  const workshopSkin = activeWorkshopSkin();
 
   const headphoneMode =
     settings.headphoneMode === 'auto' || settings.headphoneMode === 'on'
@@ -428,13 +748,11 @@ function syncUI(): void {
   document.querySelectorAll<HTMLButtonElement>('[data-headphonemode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.headphonemode === headphoneMode);
   });
-  const headphoneRowEl = document.getElementById('headphone-row');
-  if (headphoneRowEl) {
-    headphoneRowEl.classList.toggle('hidden', isDafeiyu);
-  }
-
   const headerEl = document.getElementById('menu-header');
-  if (headerEl && activeCat) {
+  if (headerEl && workshopSkin) {
+    headerEl.textContent = `🎨 TapWhisker · ${workshopSkin.name}`;
+    headerEl.style.color = '#ffb347';
+  } else if (headerEl && activeCat) {
     headerEl.textContent = formatHeaderCatName(activeCat);
     headerEl.style.color = activeCat.accentColor || '#c8f538';
   }
@@ -444,17 +762,43 @@ function syncUI(): void {
   }
 }
 
-async function applySettingsPatch(patch: Partial<AppSettings>): Promise<void> {
+/**
+ * `clearWorkshopSkin` leaves the workshop skin in the same backend call (choosing a regular cat
+ * or 2D/3D), so the clear and the patch can never be reordered or split.
+ */
+async function applySettingsPatch(patch: Partial<AppSettings>, clearWorkshopSkin = false): Promise<void> {
   const seq = ++settingsPatchSeq;
+  const selectionSeq = clearWorkshopSkin ? ++workshopSelectionSeq : workshopSelectionSeq;
   settings = { ...settings, ...patch };
+  if (clearWorkshopSkin) settings.workshopSkinId = null;
   syncUI();
   try {
-    const updated = await invoke<AppSettings>('update_settings', { patch: settings });
+    const updated = await invoke<AppSettings>('update_settings', { patch: settings, clearWorkshopSkin });
     if (seq !== settingsPatchSeq) return;
-    settings = updated;
+    // A clearing patch that is still the newest selection action is authoritative for the
+    // workshop selection; otherwise this window's selection is the newer one and stays.
+    const ownsSelection = clearWorkshopSkin && selectionSeq === workshopSelectionSeq;
+    settings = {
+      ...updated,
+      workshopSkinId: ownsSelection ? updated.workshopSkinId ?? null : settings.workshopSkinId,
+    };
     syncUI();
   } catch (err) {
     console.error('Failed to update settings:', err);
+    if (seq !== settingsPatchSeq) return;
+    // The backend rejected the change before applying any of it: show its settings again.
+    try {
+      settings = await invoke<AppSettings>('get_settings');
+    } catch {
+      // keep the local copy
+    }
+    syncUI();
+    if (clearWorkshopSkin) {
+      const { code, detail } = workshopErrorFrom(err);
+      showWorkshopStatus('error', describeWorkshopError(code, detail));
+    } else {
+      renderFooterUpdateState(t('menu.settings_save_failed'));
+    }
   }
 }
 
@@ -612,6 +956,26 @@ async function bootstrap(): Promise<void> {
     resolveInitReady = resolve;
   });
 
+  // The file chooser has to open inside the click handler itself (user activation).
+  btnWorkshopImportEl?.addEventListener('click', () => {
+    if (dressTab === 'keyboards') {
+      kbThemeCard?.openImport();
+      return;
+    }
+    if (!workshopFileInputEl || workshopImportBusy) return;
+    workshopFileInputEl.value = '';
+    workshopFileInputEl.click();
+  });
+  workshopFileInputEl?.addEventListener('change', () => {
+    const file = workshopFileInputEl.files?.[0];
+    if (file) void runWorkshopImport(() => importWorkshopFile(file));
+  });
+  document.getElementById('btn-workshop-photo')?.addEventListener('click', () => {
+    void invoke('open_photo_skin_window').catch((err) => {
+      showWorkshopStatus('error', describeWorkshopError('unknown', workshopErrorFrom(err).detail));
+    });
+  });
+
   // Register menu click delegation immediately so fast clicks right after side-menu
   // recreation (post 25s idle destroy) are queued behind initial IPC load rather than dropped.
   menuEl.addEventListener('click', (e) => {
@@ -625,7 +989,7 @@ async function bootstrap(): Promise<void> {
     }
 
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-      '[data-action], [data-breed], [data-rendermode], [data-collar], [data-headphonemode], [data-kblayout], [data-kborient], [data-tailmode], [data-fpscap], [data-livechroma]',
+      '[data-action], [data-breed], [data-workshopskin], [data-headphonemode], [data-kblayout], [data-kborient], [data-fpscap], [data-livechroma]',
     );
     if (!target) return;
 
@@ -648,21 +1012,9 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
-      const renderModeAttr = target.dataset.rendermode;
-      if (renderModeAttr === '2d' || renderModeAttr === '3d') {
-        void applySettingsPatch({ renderMode: renderModeAttr });
-        return;
-      }
-
-      const collarAttr = target.dataset.collar;
-      if (
-        collarAttr === 'none' ||
-        collarAttr === 'red' ||
-        collarAttr === 'blue' ||
-        collarAttr === 'pink' ||
-        collarAttr === 'green'
-      ) {
-        void applySettingsPatch({ collarColor: collarAttr });
+      const workshopAttr = target.dataset.workshopskin;
+      if (workshopAttr) {
+        void selectWorkshopSkin(workshopAttr);
         return;
       }
 
@@ -678,26 +1030,18 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
-      const tailModeAttr = target.dataset.tailmode;
-      if (
-        tailModeAttr === 'smart' ||
-        tailModeAttr === 'custom' ||
-        tailModeAttr === 'edge' ||
-        tailModeAttr === 'off'
-      ) {
-        void applySettingsPatch({ tailKeyMode: tailModeAttr });
-        return;
-      }
-
       const breedAttr = target.dataset.breed;
       if (breedAttr) {
-        void applySettingsPatch({ catBreed: breedAttr });
+        void applySettingsPatch({ catBreed: breedAttr }, true);
         return;
       }
 
       switch (target.dataset.action) {
         case 'toggle-privacy':
           void applySettingsPatch({ privacyPasswordGuard: !(settings.privacyPasswordGuard !== false) });
+          break;
+        case 'toggle-manual-privacy':
+          void applySettingsPatch({ manualPrivacy: !settings.manualPrivacy });
           break;
         case 'toggle-bubbles':
           void applySettingsPatch({ showKeyBubbles: !settings.showKeyBubbles });
@@ -762,8 +1106,10 @@ async function bootstrap(): Promise<void> {
         case 'copy-hooks':
           void copyAgentHooksConfig();
           break;
-        case 'open-tail-picker':
-          void invoke('open_tail_picker_from_menu');
+        case 'open-key-picker':
+          void invoke('open_key_picker_from_menu', {
+            target: target.dataset.picktarget === 'hind' ? 'hind' : 'tail',
+          });
           break;
         case 'restart-admin':
           if (adminStatus.supported && !adminStatus.elevated) {
@@ -814,6 +1160,9 @@ async function bootstrap(): Promise<void> {
     ]);
     settings = loadedSettings;
     adminStatus = loadedAdmin;
+    workshopSkins = await invoke<WorkshopSkinMeta[]>('list_workshop_skins').catch(() => []);
+    void kbThemeCard?.refresh();
+    void accessoryCard?.refresh();
     if (Array.isArray(loadedCats) && loadedCats.length > 0) {
       catList = loadedCats;
     }
@@ -836,10 +1185,6 @@ async function bootstrap(): Promise<void> {
     if (params.get('obs') === '1') settings.obsEnabled = true;
     if (params.get('live') === '1') settings.liveCaptureEnabled = true;
     if (params.get('mcp') === '0') settings.mcpEnabled = false;
-    const qTail = params.get('tail');
-    if (qTail === 'smart' || qTail === 'custom' || qTail === 'edge' || qTail === 'off') {
-      settings.tailKeyMode = qTail;
-    }
     const qBreed = params.get('breed');
     if (qBreed) settings.catBreed = qBreed;
     const qTab = params.get('tab');
@@ -891,6 +1236,10 @@ async function bootstrap(): Promise<void> {
     scaleSliderEl.addEventListener('pointerup', () => {
       sliderDragging = false;
     });
+    // The preview already resized the pet window; a drag cut short by the menu closing still saves.
+    window.addEventListener('blur', () => {
+      if (sliderDragging) commitSliderScale();
+    });
   }
 
   if (scaleValueEl) {
@@ -935,19 +1284,24 @@ async function bootstrap(): Promise<void> {
 
   if (!inTauri) return;
 
-  await listen<AppSettings>('kuro-settings', (ev) => {
+  await listen<AppSettings>('tapwhisker-settings', (ev) => {
     settings = ev.payload;
     syncUI();
   });
 
-  await listen<CatSkinConfig[]>('kuro-cats', (ev) => {
+  await listen<CatSkinConfig[]>('tapwhisker-cats', (ev) => {
     if (Array.isArray(ev.payload) && ev.payload.length > 0) {
       catList = ev.payload;
       syncUI();
     }
   });
 
-  await listen<UpdateProgressEvent>('kuro-update-status', (ev) => {
+  await listen<WorkshopSkinMeta[]>('tapwhisker-workshop-skins', (ev) => {
+    workshopSkins = Array.isArray(ev.payload) ? ev.payload : [];
+    syncUI();
+  });
+
+  await listen<UpdateProgressEvent>('tapwhisker-update-status', (ev) => {
     if (ev.payload.info) {
       cachedUpdateInfo = ev.payload.info;
     }
@@ -967,7 +1321,7 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  await listen('kuro-menu-opened', async () => {
+  await listen('tapwhisker-menu-opened', async () => {
     try {
       const [latestSettings, latestCats, cachedUpd, resolvedLoc] = await Promise.all([
         invoke<AppSettings>('get_settings'),
@@ -987,6 +1341,9 @@ async function bootstrap(): Promise<void> {
       }
       syncUI();
       renderFooterUpdateState();
+      void refreshWorkshopSkins();
+      void kbThemeCard?.refresh();
+      void accessoryCard?.refresh();
       if (tabBodyEl) tabBodyEl.scrollTop = 0;
     } catch {}
   });

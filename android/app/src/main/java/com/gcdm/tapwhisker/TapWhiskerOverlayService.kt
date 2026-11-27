@@ -1,4 +1,4 @@
-package com.kurocat.pet
+package com.gcdm.tapwhisker
 
 import android.annotation.SuppressLint
 import android.app.Notification
@@ -33,21 +33,21 @@ import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-class KuroOverlayService : Service(), KuroPetListener {
+class TapWhiskerOverlayService : Service(), TapWhiskerPetListener {
 
     companion object {
-        private const val CHANNEL_ID = "kurocat_overlay_channel"
+        private const val CHANNEL_ID = "tapwhisker_overlay_channel"
         private const val NOTIF_ID = 4701
 
-        const val ACTION_START = "com.kurocat.pet.ACTION_START"
-        const val ACTION_STOP = "com.kurocat.pet.ACTION_STOP"
-        const val ACTION_TOGGLE_LOCK = "com.kurocat.pet.ACTION_TOGGLE_LOCK"
-        const val ACTION_NEXT_SKIN = "com.kurocat.pet.ACTION_NEXT_SKIN"
-        const val ACTION_TOGGLE_VISIBLE = "com.kurocat.pet.ACTION_TOGGLE_VISIBLE"
-        const val ACTION_RESET_POS = "com.kurocat.pet.ACTION_RESET_POS"
+        const val ACTION_START = "com.gcdm.tapwhisker.ACTION_START"
+        const val ACTION_STOP = "com.gcdm.tapwhisker.ACTION_STOP"
+        const val ACTION_TOGGLE_LOCK = "com.gcdm.tapwhisker.ACTION_TOGGLE_LOCK"
+        const val ACTION_NEXT_SKIN = "com.gcdm.tapwhisker.ACTION_NEXT_SKIN"
+        const val ACTION_TOGGLE_VISIBLE = "com.gcdm.tapwhisker.ACTION_TOGGLE_VISIBLE"
+        const val ACTION_RESET_POS = "com.gcdm.tapwhisker.ACTION_RESET_POS"
 
         fun start(ctx: Context) {
-            val intent = Intent(ctx, KuroOverlayService::class.java).setAction(ACTION_START)
+            val intent = Intent(ctx, TapWhiskerOverlayService::class.java).setAction(ACTION_START)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(intent)
             } else {
@@ -56,7 +56,7 @@ class KuroOverlayService : Service(), KuroPetListener {
         }
 
         fun stop(ctx: Context) {
-            ctx.stopService(Intent(ctx, KuroOverlayService::class.java))
+            ctx.stopService(Intent(ctx, TapWhiskerOverlayService::class.java))
         }
     }
 
@@ -75,7 +75,7 @@ class KuroOverlayService : Service(), KuroPetListener {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         ensureNotificationChannel()
         startForegroundWithNotification()
-        KuroEventBus.register(this)
+        TapWhiskerEventBus.register(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -85,18 +85,18 @@ class KuroOverlayService : Service(), KuroPetListener {
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_LOCK -> {
-                val next = !KuroPrefs.isTouchThroughLocked(this)
-                KuroPrefs.setTouchThroughLocked(this, next)
+                val next = !TapWhiskerPrefs.isTouchThroughLocked(this)
+                TapWhiskerPrefs.setTouchThroughLocked(this, next)
                 applyOverlayWindowFlags()
                 updateNotification()
-                KuroEventBus.postSettingsChanged()
+                TapWhiskerEventBus.postSettingsChanged()
                 return START_STICKY
             }
             ACTION_NEXT_SKIN -> {
-                KuroPrefs.nextBreed(this)
+                TapWhiskerPrefs.nextBreed(this)
                 syncSettingsToJs()
                 updateNotification()
-                KuroEventBus.postSettingsChanged()
+                TapWhiskerEventBus.postSettingsChanged()
                 return START_STICKY
             }
             ACTION_TOGGLE_VISIBLE -> {
@@ -113,7 +113,7 @@ class KuroOverlayService : Service(), KuroPetListener {
             ACTION_RESET_POS -> {
                 val (wPx, hPx) = computeOverlaySizePx()
                 val (defaultX, defaultY) = computeDefaultOverlayPos(wPx, hPx)
-                KuroPrefs.setOverlayPos(this, defaultX, defaultY)
+                TapWhiskerPrefs.setOverlayPos(this, defaultX, defaultY)
                 val root = rootView
                 val lp = layoutParams
                 if (root != null && lp != null) {
@@ -144,7 +144,7 @@ class KuroOverlayService : Service(), KuroPetListener {
             syncSettingsToJs()
             updateNotification()
         }
-        KuroEventBus.postOverlayStateChanged(true)
+        TapWhiskerEventBus.postOverlayStateChanged(true)
         return START_STICKY
     }
 
@@ -168,8 +168,8 @@ class KuroOverlayService : Service(), KuroPetListener {
     }
 
     override fun onDestroy() {
-        KuroEventBus.unregister(this)
-        KuroEventBus.postOverlayStateChanged(false)
+        TapWhiskerEventBus.unregister(this)
+        TapWhiskerEventBus.postOverlayStateChanged(false)
         detachOverlayWindow()
         super.onDestroy()
     }
@@ -179,7 +179,7 @@ class KuroOverlayService : Service(), KuroPetListener {
             val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "KuroCat 悬浮桌宠常驻服务",
+                "TapWhisker 悬浮桌宠常驻服务",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "保持悬浮小猫置顶显示，并在通知栏提供一键解锁穿透与切换皮肤快捷按钮"
@@ -197,27 +197,27 @@ class KuroOverlayService : Service(), KuroPetListener {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val locked = KuroPrefs.isTouchThroughLocked(this)
+        val locked = TapWhiskerPrefs.isTouchThroughLocked(this)
         val lockPi = PendingIntent.getService(
             this,
             11,
-            Intent(this, KuroOverlayService::class.java).setAction(ACTION_TOGGLE_LOCK),
+            Intent(this, TapWhiskerOverlayService::class.java).setAction(ACTION_TOGGLE_LOCK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val skinPi = PendingIntent.getService(
             this,
             12,
-            Intent(this, KuroOverlayService::class.java).setAction(ACTION_NEXT_SKIN),
+            Intent(this, TapWhiskerOverlayService::class.java).setAction(ACTION_NEXT_SKIN),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val visPi = PendingIntent.getService(
             this,
             13,
-            Intent(this, KuroOverlayService::class.java).setAction(ACTION_TOGGLE_VISIBLE),
+            Intent(this, TapWhiskerOverlayService::class.java).setAction(ACTION_TOGGLE_VISIBLE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val curSkin = KuroPrefs.SKINS.find { it.id == KuroPrefs.getBreed(this) } ?: KuroPrefs.SKINS[0]
+        val curSkin = TapWhiskerPrefs.SKINS.find { it.id == TapWhiskerPrefs.getBreed(this) } ?: TapWhiskerPrefs.SKINS[0]
         val statusText = when {
             petHidden -> "已隐藏 · 点击通知栏「显示」恢复"
             locked -> "已锁定触摸穿透（不挡操作）· 下拉点「解锁穿透」即可拖动"
@@ -225,8 +225,8 @@ class KuroOverlayService : Service(), KuroPetListener {
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_kurocat)
-            .setContentTitle("KuroCat 桌宠运行中")
+            .setSmallIcon(R.drawable.ic_stat_tapwhisker)
+            .setContentTitle("TapWhisker 桌宠运行中")
             .setContentText(statusText)
             .setOngoing(true)
             .setSilent(true)
@@ -238,8 +238,8 @@ class KuroOverlayService : Service(), KuroPetListener {
     }
 
     private fun currentNotifKey(): String {
-        val locked = KuroPrefs.isTouchThroughLocked(this)
-        val breed = KuroPrefs.getBreed(this)
+        val locked = TapWhiskerPrefs.isTouchThroughLocked(this)
+        val breed = TapWhiskerPrefs.getBreed(this)
         return "$petHidden|$locked|$breed"
     }
 
@@ -264,8 +264,8 @@ class KuroOverlayService : Service(), KuroPetListener {
 
     private fun computeOverlaySizePx(): Pair<Int, Int> {
         val density = resources.displayMetrics.density
-        val scale = KuroPrefs.getScale(this)
-        val is108 = KuroPrefs.getLayout(this) == "108"
+        val scale = TapWhiskerPrefs.getScale(this)
+        val is108 = TapWhiskerPrefs.getLayout(this) == "108"
         val baseWdp = if (is108) 270f else 210f
         val baseHdp = if (is108) 228f else 220f
         val w = (baseWdp * scale * density).roundToInt().coerceAtLeast((90 * density).roundToInt())
@@ -285,10 +285,10 @@ class KuroOverlayService : Service(), KuroPetListener {
         val dm = resources.displayMetrics
         val (wPx, hPx) = computeOverlaySizePx()
         val (defaultX, defaultY) = computeDefaultOverlayPos(wPx, hPx)
-        val initX = KuroPrefs.getOverlayX(this, defaultX).coerceIn(0, (dm.widthPixels - wPx).coerceAtLeast(0))
-        val initY = KuroPrefs.getOverlayY(this, defaultY).coerceIn(0, (dm.heightPixels - hPx).coerceAtLeast(0))
+        val initX = TapWhiskerPrefs.getOverlayX(this, defaultX).coerceIn(0, (dm.widthPixels - wPx).coerceAtLeast(0))
+        val initY = TapWhiskerPrefs.getOverlayY(this, defaultY).coerceIn(0, (dm.heightPixels - hPx).coerceAtLeast(0))
 
-        val locked = KuroPrefs.isTouchThroughLocked(this)
+        val locked = TapWhiskerPrefs.isTouchThroughLocked(this)
         var wmFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
@@ -336,7 +336,7 @@ class KuroOverlayService : Service(), KuroPetListener {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     pageReady = true
-                    android.util.Log.i("KuroCat", "overlayWebViewReady url=$url")
+                    android.util.Log.i("TapWhisker", "overlayWebViewReady url=$url")
                     syncSettingsToJs()
                 }
             }
@@ -381,7 +381,7 @@ class KuroOverlayService : Service(), KuroPetListener {
                         dragging = true
                         prevRawX = ev.rawX
                         lastDragVelMs = 0L
-                        evalJs("window.KuroAndroid && window.KuroAndroid.setDragging(true, 0);")
+                        evalJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.setDragging(true, 0);")
                     }
                     if (dragging) {
                         val metrics = resources.displayMetrics
@@ -399,7 +399,7 @@ class KuroOverlayService : Service(), KuroPetListener {
                             prevRawX = ev.rawX
                             lastDragVelMs = nowMs
                             if (vx.isFinite()) {
-                                evalJs("window.KuroAndroid && window.KuroAndroid.updateDragVelocity($vx);")
+                                evalJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.updateDragVelocity($vx);")
                             }
                         }
                     }
@@ -408,15 +408,15 @@ class KuroOverlayService : Service(), KuroPetListener {
                 MotionEvent.ACTION_UP -> {
                     if (dragging) {
                         dragging = false
-                        evalJs("window.KuroAndroid && window.KuroAndroid.setDragging(false, 0);")
-                        KuroPrefs.setOverlayPos(this@KuroOverlayService, curLp.x, curLp.y)
+                        evalJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.setDragging(false, 0);")
+                        TapWhiskerPrefs.setOverlayPos(this@TapWhiskerOverlayService, curLp.x, curLp.y)
                     } else {
                         val now = System.currentTimeMillis()
                         if (now - lastTapAt < 340L) {
                             lastTapAt = 0L
                             // Double-tap opens settings panel
                             startActivity(
-                                Intent(this@KuroOverlayService, MainActivity::class.java)
+                                Intent(this@TapWhiskerOverlayService, MainActivity::class.java)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             )
                         } else {
@@ -424,7 +424,7 @@ class KuroOverlayService : Service(), KuroPetListener {
                             // Single tap dispatches zone-aware tapAt(nx, ny)
                             val nx = (ev.x / container.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                             val ny = (ev.y / container.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            evalJs("window.KuroAndroid && window.KuroAndroid.tapAt($nx, $ny);")
+                            evalJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.tapAt($nx, $ny);")
                         }
                     }
                     true
@@ -432,8 +432,8 @@ class KuroOverlayService : Service(), KuroPetListener {
                 MotionEvent.ACTION_CANCEL -> {
                     if (dragging) {
                         dragging = false
-                        evalJs("window.KuroAndroid && window.KuroAndroid.setDragging(false, 0);")
-                        KuroPrefs.setOverlayPos(this@KuroOverlayService, curLp.x, curLp.y)
+                        evalJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.setDragging(false, 0);")
+                        TapWhiskerPrefs.setOverlayPos(this@TapWhiskerOverlayService, curLp.x, curLp.y)
                     }
                     true
                 }
@@ -472,7 +472,7 @@ class KuroOverlayService : Service(), KuroPetListener {
     private fun applyOverlayWindowFlags() {
         val root = rootView ?: return
         val lp = layoutParams ?: return
-        val locked = KuroPrefs.isTouchThroughLocked(this)
+        val locked = TapWhiskerPrefs.isTouchThroughLocked(this)
         val base = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
@@ -497,7 +497,7 @@ class KuroOverlayService : Service(), KuroPetListener {
                 windowManager.updateViewLayout(root, lp)
             } catch (_: Throwable) {
             }
-            evalJs("window.KuroAndroid && window.KuroAndroid.resize();")
+            evalJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.resize();")
         }
     }
 
@@ -507,39 +507,39 @@ class KuroOverlayService : Service(), KuroPetListener {
     }
 
     private fun syncSettingsToJs() {
-        val json = KuroPrefs.toJsJson(this, KuroEventBus.privacyActive.get())
+        val json = TapWhiskerPrefs.toJsJson(this, TapWhiskerEventBus.privacyActive.get())
         val escaped = JSONObject.quote(json)
-        evalJs("window.KuroAndroid && window.KuroAndroid.setSettings($escaped);")
+        evalJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.setSettings($escaped);")
     }
 
     override fun onTypingBurst(count: Int, kind: String) {
         if (petHidden) return
         val safeKind = JSONObject.quote(kind)
-        evalJs("window.KuroAndroid && window.KuroAndroid.onTypingBurst($count, $safeKind);")
+        evalJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.onTypingBurst($count, $safeKind);")
     }
 
     override fun onHardwareKey(vk: Int, isDown: Boolean, repeat: Boolean) {
         if (petHidden) return
         if (isDown) {
-            evalJs("window.KuroAndroid && window.KuroAndroid.onKeyDown($vk, $repeat);")
+            evalJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.onKeyDown($vk, $repeat);")
         } else {
-            evalJs("window.KuroAndroid && window.KuroAndroid.onKeyUp($vk);")
+            evalJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.onKeyUp($vk);")
         }
     }
 
     override fun onScreenTap(nx: Float, ny: Float) {
         if (petHidden) return
-        evalJs("window.KuroAndroid && window.KuroAndroid.onScreenTap($nx, $ny, false);")
+        evalJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.onScreenTap($nx, $ny, false);")
     }
 
     override fun onPrivacyChanged(active: Boolean) {
-        val effective = active && KuroPrefs.isPrivacyGuardEnabled(this)
-        evalJs("window.KuroAndroid && window.KuroAndroid.setPrivacyMode($effective);")
+        val effective = active && TapWhiskerPrefs.isPrivacyGuardEnabled(this)
+        evalJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.setPrivacyMode($effective);")
     }
 
     override fun onPrivacyTyping() {
-        if (KuroPrefs.isPrivacyGuardEnabled(this)) {
-            evalJs("window.KuroAndroid && window.KuroAndroid.onPrivacyTyping();")
+        if (TapWhiskerPrefs.isPrivacyGuardEnabled(this)) {
+            evalJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.onPrivacyTyping();")
         }
     }
 

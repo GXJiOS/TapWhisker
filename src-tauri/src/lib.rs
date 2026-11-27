@@ -1,10 +1,13 @@
 #![recursion_limit = "256"]
 
+mod accessories;
 mod cats;
+mod content_store;
 mod config;
 mod game_detect;
 mod i18n;
 mod input_hook;
+mod keyboard_themes;
 #[cfg(target_os = "macos")]
 mod macos_window;
 mod mcp;
@@ -16,6 +19,7 @@ mod updater;
 mod win7_layered;
 #[cfg(windows)]
 mod windows_display;
+mod workshop_skins;
 
 #[cfg(windows)]
 const WIN7_OFFSCREEN_PARK_POS: i32 = -16000;
@@ -23,7 +27,7 @@ const WIN7_OFFSCREEN_PARK_POS: i32 = -16000;
 use cats::{all_cats, cat_exists, cats_path, sanitize_cat_id, CatSkinConfig};
 use config::{
     config_path, load_settings, normalize_keyboard_layout, normalize_keyboard_orientation,
-    normalize_tail_key_ids, normalize_tail_key_mode, save_settings, set_windows_autostart,
+    normalize_limb_key_ids, save_settings, set_windows_autostart,
     try_save_settings, AppSettings,
 };
 use serde::{Deserialize, Serialize};
@@ -403,7 +407,7 @@ pub fn set_pet_visible(app: &AppHandle, visible: bool) {
     if win_needs_win7_ulw() {
         win7_layered::set_visible(visible);
         if !visible {
-            let _ = app.emit("kuro-win7-close-menu", ());
+            let _ = app.emit("tapwhisker-win7-close-menu", ());
             win7_layered::set_overlay_active(false);
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_position(PhysicalPosition::new(
@@ -414,7 +418,7 @@ pub fn set_pet_visible(app: &AppHandle, visible: bool) {
         } else if on_top {
             win7_layered::reassert_topmost();
         }
-        let _ = app.emit("kuro-win7-visibility", visible);
+        let _ = app.emit("tapwhisker-win7-visibility", visible);
         return;
     }
 
@@ -478,7 +482,7 @@ pub fn shutdown_pet_windows() {
     release_single_instance_lock();
 }
 
-/// Synchronizes the dedicated borderless chroma-key capture window (`KuroCat Live`) used by
+/// Synchronizes the dedicated borderless chroma-key capture window (`TapWhisker Live`) used by
 /// Douyin / Kuaishou / Huya / Bilibili Live Companion Window Capture + Chroma Key.
 /// Always builds new WebView2 windows on a background thread guarded by `live_creating` so
 /// synchronous Tauri commands and tray menu handlers never deadlock the Windows UI message loop.
@@ -542,7 +546,7 @@ pub fn sync_live_capture_window(app: &AppHandle, enabled: bool, layout: &str) {
             "live",
             tauri::WebviewUrl::App("obs.html?live=1".into()),
         )
-        .title("KuroCat Live")
+        .title("TapWhisker Live")
         .inner_size(lw, lh)
         .min_inner_size(240.0, 170.0)
         .decorations(false)
@@ -557,7 +561,7 @@ pub fn sync_live_capture_window(app: &AppHandle, enabled: bool, layout: &str) {
             Ok(w) => w,
             Err(err) => {
                 eprintln!(
-                    "[kurocat] sync_live_capture_window: failed to build live window: {err}"
+                    "[tapwhisker] sync_live_capture_window: failed to build live window: {err}"
                 );
                 return;
             }
@@ -602,7 +606,7 @@ pub fn sync_live_capture_window(app: &AppHandle, enabled: bool, layout: &str) {
                         set_pet_visible(&app_ev, true);
                     }
                     tray::sync_checkmarks(&updated);
-                    let _ = app_ev.emit("kuro-settings", updated);
+                    let _ = app_ev.emit("tapwhisker-settings", updated);
                 }
             }
             _ => {}
@@ -624,7 +628,7 @@ async fn close_live_capture_window(app: AppHandle) {
         set_pet_visible(&app, true);
     }
     tray::sync_checkmarks(&updated);
-    let _ = app.emit("kuro-settings", updated);
+    let _ = app.emit("tapwhisker-settings", updated);
     if let Some(w) = app.get_webview_window("live") {
         let _ = w.destroy();
     }
@@ -652,6 +656,8 @@ pub struct AppState {
     pub paused_guard: Arc<AtomicBool>,
     pub peek_edge: Arc<Mutex<String>>,
     pub peek_preview_edge: Arc<Mutex<String>>,
+    /// Hit mask reported by the 2.5D workshop renderer; `None` uses the fixed 2D silhouette.
+    pub pet_hit_mask: Arc<Mutex<Option<PetHitMask>>>,
 }
 
 /// Shared Chromium / WebView2 lean runtime flags.
@@ -757,12 +763,12 @@ fn get_game_active() -> bool {
 fn get_mcp_config() -> String {
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| "KuroCat.exe".to_string());
+        .unwrap_or_else(|_| "TapWhisker.exe".to_string());
     // Pure, conflict-free Stdio MCP config (compatible with Antigravity, Claude Desktop/Code,
     // Cursor, Codex, WorkBuddy, Windsurf, Trae; HTTP Streamable endpoint is also live on /mcp).
     serde_json::to_string_pretty(&serde_json::json!({
         "mcpServers": {
-            "kurocat": {
+            "tapwhisker": {
                 "command": exe,
                 "args": ["--mcp"]
             }
@@ -779,8 +785,8 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
     };
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| "KuroCat.exe".to_string());
-    let exe_json = serde_json::to_string(&exe).unwrap_or_else(|_| "\"KuroCat.exe\"".to_string());
+        .unwrap_or_else(|_| "TapWhisker.exe".to_string());
+    let exe_json = serde_json::to_string(&exe).unwrap_or_else(|_| "\"TapWhisker.exe\"".to_string());
     let agy_cmd = format!("\"{}\" --hook --source Antigravity", exe);
     let claude_cmd = format!("\"{}\" --hook --source Claude", exe);
     let wb_cmd = format!("\"{}\" --hook --source WorkBuddy", exe);
@@ -790,7 +796,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
 
     let config_json = serde_json::to_string_pretty(&serde_json::json!({
         "mcpServers": {
-            "kurocat": {
+            "tapwhisker": {
                 "command": exe,
                 "args": ["--mcp"]
             }
@@ -853,7 +859,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
             }
         },
         "antigravity_hooks_json": {
-            "kurocat-companion": {
+            "tapwhisker-companion": {
                 "SessionStart": [{ "type": "command", "command": agy_cmd, "timeout": 3 }],
                 "PreInvocation": [{ "type": "command", "command": agy_cmd, "timeout": 3 }],
                 "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": agy_cmd, "timeout": 3 }] }],
@@ -875,7 +881,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
     let resolved = crate::i18n::effective_locale(&lang);
     if resolved == "zh-CN" || resolved == "zh-TW" {
         format!(
-            "请帮我把桌面宠物 KuroCat 的**任务状态联动**接入你当前运行的客户端（请自动判断你是 豆包工作版 / WorkBuddy / DeepSeek Harness / Codex / 千问 / Antigravity / Claude Code / Cursor 等，目标是干活时桌宠自动敲键盘，待确认/出错/任务完成时气泡提醒）：\n\
+            "请帮我把桌面宠物 TapWhisker 的**任务状态联动**接入你当前运行的客户端（请自动判断你是 豆包工作版 / WorkBuddy / DeepSeek Harness / Codex / 千问 / Antigravity / Claude Code / Cursor 等，目标是干活时桌宠自动敲键盘，待确认/出错/任务完成时气泡提醒）：\n\
             1. **情况 A — 无本地 hooks 配置文件的桌面端 Agent（如豆包工作版）**：\n\
                - **不要修改别的客户端配置，也不要在项目/桌面目录创建临时 `.ps1` 或 `.json` 脚本文件**；\n\
                - 请直接把下方 `doubao_work_setup.memory_rule` **保存为你的跨会话长期偏好/记忆**，统一通过 UTF-8 JSON 调用本地 `POST http://127.0.0.1:{}/hook` 同步 `working / waiting / error / done`（避免 Windows 命令行中文乱码）。\n\
@@ -892,7 +898,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
         )
     } else {
         format!(
-            "Please configure **live task-status sync** for the KuroCat desktop pet on your current client (auto-detect whether you are Doubao Work, WorkBuddy, DeepSeek Harness, OpenAI Codex CLI, Qwen Code, Antigravity, Claude Code, Cursor, etc., so the pet auto-types while working and alerts on waiting/error/done):\n\
+            "Please configure **live task-status sync** for the TapWhisker desktop pet on your current client (auto-detect whether you are Doubao Work, WorkBuddy, DeepSeek Harness, OpenAI Codex CLI, Qwen Code, Antigravity, Claude Code, Cursor, etc., so the pet auto-types while working and alerts on waiting/error/done):\n\
             1. **Case A — Desktop Agents without local hooks config files (e.g. Doubao Work)**:\n\
                - **Do NOT touch other clients' config files and do NOT create temporary `.ps1`/`.json` scripts in my workspace**;\n\
                - Save `doubao_work_setup.memory_rule` into your **long-term memory / preferences** so future chats automatically POST UTF-8 JSON to `http://127.0.0.1:{}/hook` (`working` / `waiting` / `error` / `done`).\n\
@@ -903,7 +909,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
                - Qwen Code: `~/.qwen/settings.json` (`mcpServers.kurocat` + `qwen_code_hooks`)\n\
                - Antigravity: `~/.gemini/config/mcp_config.json` + `~/.gemini/config/hooks.json`\n\
                - Claude Code / Cursor / Windsurf / Trae: merge `mcpServers.kurocat` + `claude_code_hooks` (or Streamable HTTP `http://127.0.0.1:{}/mcp`)\n\
-            3. **Live verification**: POST UTF-8 JSON `{{\"status\":\"done\",\"source\":\"<your-name>\",\"text\":\"KuroCat AI Companion connected!\"}}` to `http://127.0.0.1:{}/hook`, then reply briefly with the result without suggesting extra features.\n\n\
+            3. **Live verification**: POST UTF-8 JSON `{{\"status\":\"done\",\"source\":\"<your-name>\",\"text\":\"TapWhisker AI Companion connected!\"}}` to `http://127.0.0.1:{}/hook`, then reply briefly with the result without suggesting extra features.\n\n\
             ```json\n{}\n```",
             port, port, port, config_json
         )
@@ -911,7 +917,12 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
 }
 
 #[tauri::command]
-fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSettings) -> AppSettings {
+fn update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut patch: AppSettings,
+    clear_workshop_skin: Option<bool>,
+) -> Result<AppSettings, config::SettingsSaveError> {
     patch.scale = patch.scale.clamp(0.20, 1.50);
     patch.opacity = config::normalize_opacity(patch.opacity);
     let clean_breed = sanitize_cat_id(&patch.cat_breed);
@@ -935,10 +946,8 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSet
     patch.live_chroma_color = config::normalize_live_chroma_color(&patch.live_chroma_color);
     patch.keyboard_layout = normalize_keyboard_layout(&patch.keyboard_layout);
     patch.keyboard_orientation = normalize_keyboard_orientation(&patch.keyboard_orientation);
-    patch.tail_key_mode = normalize_tail_key_mode(&patch.tail_key_mode);
-    patch.tail_key_ids = normalize_tail_key_ids(&patch.tail_key_ids);
-    patch.render_mode = config::normalize_render_mode(&patch.render_mode);
-    patch.collar_color = config::normalize_collar_color(&patch.collar_color);
+    (patch.tail_key_ids, patch.hind_key_ids) =
+        normalize_limb_key_ids(&patch.tail_key_ids, &patch.hind_key_ids);
     patch.headphone_mode = config::normalize_headphone_mode(&patch.headphone_mode);
     patch.fps_cap = config::normalize_fps_cap(patch.fps_cap);
     patch.language = config::normalize_language(&patch.language);
@@ -961,6 +970,32 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSet
             s.language.clone(),
         )
     };
+
+    // Write first: a change that cannot be persisted is rejected before any part of it
+    // (autostart, OBS server, visibility, window size) takes effect.
+    {
+        let s = state.settings.lock().unwrap();
+        let mut probe = patch.clone();
+        probe.x = s.x;
+        probe.y = s.y;
+        #[cfg(target_os = "macos")]
+        {
+            probe.display_id = s.display_id.clone();
+        }
+        #[cfg(windows)]
+        {
+            probe.windows_display_id = s.windows_display_id.clone();
+        }
+        probe.workshop_skin_id = if clear_workshop_skin.unwrap_or(false) {
+            None
+        } else {
+            s.workshop_skin_id.clone()
+        };
+        probe.keyboard_theme_id = s.keyboard_theme_id.clone();
+        probe.workshop_accessory_ids = s.workshop_accessory_ids.clone();
+        config::try_save_settings(&probe).map_err(config::SettingsSaveError::from_io)?;
+    }
+
     if patch.autostart != prev_autostart {
         let _ = set_windows_autostart(patch.autostart);
     }
@@ -1009,6 +1044,18 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSet
                 patch.y = s.y;
             }
         }
+        // Both webviews send whole settings objects here, so the workshop skin selection comes
+        // from the current state, never from the patch. `clear_workshop_skin` clears it together
+        // with the patch (choosing a regular cat in the menu); `select_workshop_skin`
+        // sets it; choosing a regular cat from the tray clears it.
+        patch.workshop_skin_id = if clear_workshop_skin.unwrap_or(false) {
+            None
+        } else {
+            s.workshop_skin_id.clone()
+        };
+        // Same for the keyboard theme and worn accessories: only their own commands change them.
+        patch.keyboard_theme_id = s.keyboard_theme_id.clone();
+        patch.workshop_accessory_ids = s.workshop_accessory_ids.clone();
         *s = patch.clone();
         save_settings(&s);
     }
@@ -1019,14 +1066,14 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSet
         sync_live_capture_window(&app, patch.live_capture_enabled, &patch.keyboard_layout);
     }
     tray::sync_checkmarks(&patch);
-    let _ = app.emit("kuro-settings", patch.clone());
+    let _ = app.emit("tapwhisker-settings", patch.clone());
     if patch.language != prev_language {
         tray::refresh_tray_language(&app);
     }
     if size_changed {
         reposition_context_menu_if_open(&app);
     }
-    patch
+    Ok(patch)
 }
 
 const SIDE_MENU_LOGICAL_W: f64 = 298.0;
@@ -1205,7 +1252,7 @@ async fn open_context_menu(app: AppHandle) -> Result<(), String> {
                 "menu",
                 tauri::WebviewUrl::App("menu.html".into()),
             )
-            .title("KuroCat Menu")
+            .title("TapWhisker Menu")
             .inner_size(lw, lh)
             .decorations(false)
             .resizable(false)
@@ -1222,7 +1269,7 @@ async fn open_context_menu(app: AppHandle) -> Result<(), String> {
             {
                 Ok(w) => w,
                 Err(err) => {
-                    eprintln!("[kurocat] open_context_menu: failed to build menu window: {err}");
+                    eprintln!("[tapwhisker] open_context_menu: failed to build menu window: {err}");
                     return Err(err.to_string());
                 }
             };
@@ -1270,7 +1317,7 @@ async fn open_context_menu(app: AppHandle) -> Result<(), String> {
     let _ = menu_win.set_always_on_top(true);
     let _ = menu_win.show();
     let _ = menu_win.set_focus();
-    let _ = app.emit("kuro-menu-opened", ());
+    let _ = app.emit("tapwhisker-menu-opened", ());
     Ok(())
 }
 
@@ -1285,17 +1332,56 @@ fn close_context_menu(app: AppHandle) {
     schedule_side_menu_idle_destroy(app);
 }
 
+/// Opens the on-pet key picker for the tail (`target = "tail"`) or the hind legs (`"hind"`).
 #[tauri::command]
-fn open_tail_picker_from_menu(app: AppHandle) {
+fn open_key_picker_from_menu(app: AppHandle, target: String) {
     close_context_menu(app.clone());
     set_pet_visible(&app, true);
-    let _ = app.emit("kuro-open-tail-picker", ());
+    let target = if target == "hind" { "hind" } else { "tail" };
+    let _ = app.emit("tapwhisker-open-key-picker", target);
 }
 
+/// Opens the photo-to-skin window (`photo.html`), or brings it forward when it is already open.
 #[tauri::command]
-fn preview_scale(app: AppHandle, scale: f64) {
+async fn open_photo_skin_window(app: AppHandle) -> Result<(), String> {
+    close_context_menu(app.clone());
+    if let Some(existing) = app.get_webview_window("photo") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let window = tauri::WebviewWindowBuilder::new(
+        &app,
+        "photo",
+        tauri::WebviewUrl::App("photo.html".into()),
+    )
+    .title("TapWhisker")
+    .inner_size(880.0, 680.0)
+    .min_inner_size(760.0, 620.0)
+    .resizable(true)
+    .center()
+    // Let the page receive dropped image files as HTML drag-and-drop events.
+    .disable_drag_drop_handler()
+    // Same browser args as every other window (WebView2 shares one user data folder).
+    .additional_browser_args(WEBVIEW_BROWSER_ARGS)
+    .build()
+    .map_err(|err| err.to_string())?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+/// Live size while the scale slider moves: resizes the pet window (bottom-right anchored, as
+/// `update_settings` does) and redraws at `scale`, without saving. The slider's release saves the
+/// scale, which also moves the side menu clear of the resized pet.
+#[tauri::command]
+fn preview_scale(app: AppHandle, state: State<'_, AppState>, scale: f64) {
     let clamped = scale.clamp(0.20, 1.50);
-    let _ = app.emit("kuro-scale-preview", clamped);
+    let layout = state.settings.lock().unwrap().keyboard_layout.clone();
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = resize_window_anchored_bottom_right(&win, &layout, clamped);
+    }
+    let _ = app.emit("tapwhisker-scale-preview", clamped);
 }
 
 #[tauri::command]
@@ -1305,7 +1391,7 @@ fn preview_opacity(app: AppHandle, opacity: f64) {
     if win_needs_win7_ulw() {
         win7_layered::set_opacity(clamped);
     }
-    let _ = app.emit("kuro-opacity-preview", clamped);
+    let _ = app.emit("tapwhisker-opacity-preview", clamped);
 }
 
 #[tauri::command]
@@ -1324,22 +1410,24 @@ fn set_tail_picker_bounds(state: State<'_, AppState>, bounds: Option<TailPickerB
     *state.tail_picker_bounds.lock().unwrap() = bounds;
 }
 
+/// Saves both limb key lists from the key picker (moving a key between limbs changes both).
 #[tauri::command]
-fn save_tail_picker_selection(
+fn save_key_picker_selection(
     app: AppHandle,
     state: State<'_, AppState>,
-    key_ids: Vec<String>,
+    tail_key_ids: Vec<String>,
+    hind_key_ids: Vec<String>,
 ) -> Result<AppSettings, String> {
     let updated = {
         let mut settings = state.settings.lock().unwrap();
         let mut updated = settings.clone();
-        updated.tail_key_mode = "custom".to_string();
-        updated.tail_key_ids = normalize_tail_key_ids(&key_ids);
-        try_save_settings(&updated).map_err(|error| format!("保存自定义尾巴按键失败: {error}"))?;
+        (updated.tail_key_ids, updated.hind_key_ids) =
+            normalize_limb_key_ids(&tail_key_ids, &hind_key_ids);
+        try_save_settings(&updated).map_err(|error| format!("保存按键选择失败: {error}"))?;
         *settings = updated.clone();
         updated
     };
-    let _ = app.emit("kuro-settings", updated.clone());
+    let _ = app.emit("tapwhisker-settings", updated.clone());
     Ok(updated)
 }
 
@@ -1358,7 +1446,7 @@ struct WinDragGuard {
 impl Drop for WinDragGuard {
     fn drop(&mut self) {
         if let Some(app) = self.app.take() {
-            let _ = app.emit("kuro-native-drag", false);
+            let _ = app.emit("tapwhisker-native-drag", false);
         }
         self.dragging.store(false, Ordering::Release);
         WIN_NATIVE_DRAG_ACTIVE.store(false, Ordering::Release);
@@ -1469,7 +1557,7 @@ fn run_windows_native_drag(app: AppHandle, initial_cursor: Option<(i32, i32)>) -
 
     if from_fallback {
         guard.app = Some(app.clone());
-        let _ = app.emit("kuro-native-drag", true);
+        let _ = app.emit("tapwhisker-native-drag", true);
     }
 
     let pulled_from_edge: &'static str = peek_edge_state
@@ -1485,7 +1573,7 @@ fn run_windows_native_drag(app: AppHandle, initial_cursor: Option<(i32, i32)>) -
         })
         .unwrap_or("none");
     if pulled_from_edge != "none" {
-        let _ = app.emit("kuro-peek-edge", "none");
+        let _ = app.emit("tapwhisker-peek-edge", "none");
     }
     if let Ok(mut g) = peek_preview_state.lock() {
         *g = "none".to_string();
@@ -1638,7 +1726,7 @@ fn run_windows_native_drag(app: AppHandle, initial_cursor: Option<(i32, i32)>) -
                     if let Ok(mut g) = peek_preview_state.lock() {
                         *g = "none".to_string();
                     }
-                    let _ = app.emit("kuro-peek-preview", "none");
+                    let _ = app.emit("tapwhisker-peek-preview", "none");
                 }
             } else {
                 if raw_edge != candidate_edge {
@@ -1652,7 +1740,7 @@ fn run_windows_native_drag(app: AppHandle, initial_cursor: Option<(i32, i32)>) -
                     if let Ok(mut g) = peek_preview_state.lock() {
                         *g = raw_edge.to_string();
                     }
-                    let _ = app.emit("kuro-peek-preview", raw_edge);
+                    let _ = app.emit("tapwhisker-peek-preview", raw_edge);
                 }
             }
         }
@@ -1688,7 +1776,7 @@ struct MacosDragGuard {
 impl Drop for MacosDragGuard {
     fn drop(&mut self) {
         if let Some(app) = self.app.take() {
-            let _ = app.emit("kuro-native-drag", false);
+            let _ = app.emit("tapwhisker-native-drag", false);
         }
         self.dragging.store(false, Ordering::Release);
         MACOS_NATIVE_DRAG_ACTIVE.store(false, Ordering::Release);
@@ -1750,7 +1838,7 @@ fn run_macos_native_drag(app: AppHandle, initial_cursor_pts: Option<(f64, f64)>)
 
     if from_fallback {
         guard.app = Some(app.clone());
-        let _ = app.emit("kuro-native-drag", true);
+        let _ = app.emit("tapwhisker-native-drag", true);
     }
 
     // Record whether this drag is pulling the pet OUT of an existing left/right peek edge,
@@ -1768,7 +1856,7 @@ fn run_macos_native_drag(app: AppHandle, initial_cursor_pts: Option<(f64, f64)>)
         })
         .unwrap_or("none");
     if pulled_from_edge != "none" {
-        let _ = app.emit("kuro-peek-edge", "none");
+        let _ = app.emit("tapwhisker-peek-edge", "none");
     }
     if let Ok(mut g) = peek_preview_state.lock() {
         *g = "none".to_string();
@@ -1845,7 +1933,7 @@ fn run_macos_native_drag(app: AppHandle, initial_cursor_pts: Option<(f64, f64)>)
                     if let Ok(mut g) = peek_preview_state.lock() {
                         *g = "none".to_string();
                     }
-                    let _ = app.emit("kuro-peek-preview", "none");
+                    let _ = app.emit("tapwhisker-peek-preview", "none");
                 }
             } else {
                 if raw_edge != candidate_edge {
@@ -1859,7 +1947,7 @@ fn run_macos_native_drag(app: AppHandle, initial_cursor_pts: Option<(f64, f64)>)
                     if let Ok(mut g) = peek_preview_state.lock() {
                         *g = raw_edge.to_string();
                     }
-                    let _ = app.emit("kuro-peek-preview", raw_edge);
+                    let _ = app.emit("tapwhisker-peek-preview", raw_edge);
                 }
             }
         } else {
@@ -1901,8 +1989,8 @@ fn clear_peek_state(app: &AppHandle) {
     if let Ok(mut guard) = state.peek_edge.lock() {
         *guard = "none".to_string();
     }
-    let _ = app.emit("kuro-peek-preview", "none");
-    let _ = app.emit("kuro-peek-edge", "none");
+    let _ = app.emit("tapwhisker-peek-preview", "none");
+    let _ = app.emit("tapwhisker-peek-edge", "none");
 }
 
 #[tauri::command]
@@ -1917,8 +2005,8 @@ fn set_peek_edge(app: AppHandle, state: State<'_, AppState>, edge: String) {
     if let Ok(mut guard) = state.peek_edge.lock() {
         *guard = clean.clone();
     }
-    let _ = app.emit("kuro-peek-preview", "none");
-    let _ = app.emit("kuro-peek-edge", clean);
+    let _ = app.emit("tapwhisker-peek-preview", "none");
+    let _ = app.emit("tapwhisker-peek-edge", clean);
 }
 
 /// Corner-safe screen-edge peek intent detector (left/right vertical edges only):
@@ -2022,6 +2110,10 @@ fn detect_linux_edge_peek_after_drag(
 ///   points via `macos_window::set_window_origin` on macOS — zero Retina 2x mixup).
 /// - On Linux, evaluates `detect_linux_edge_peek_after_drag` with live cursor coordinates to handle
 ///   both unclamped and clamping X11/Wayland WMs cleanly.
+/// Serializes the end of a drag (`finalize_peek_edge_for_app`) with `select_workshop_skin`.
+/// Code holding it never waits on the main thread, so a main-thread caller can block on it.
+static PEEK_FINALIZE_LOCK: Mutex<()> = Mutex::new(());
+
 fn finalize_peek_edge_for_app(app: &AppHandle) -> String {
     let state = app.state::<AppState>();
     let previewed = state
@@ -2033,11 +2125,22 @@ fn finalize_peek_edge_for_app(app: &AppHandle) -> String {
             v
         })
         .unwrap_or_else(|_| "none".to_string());
-    let _ = app.emit("kuro-peek-preview", "none");
+    let _ = app.emit("tapwhisker-peek-preview", "none");
 
+    // The 2.5D workshop renderer has no edge-peek pose, so a workshop skin stays un-snapped.
+    // The selection is checked again under the settings lock when the edge is stored below.
+    let previewed = if workshop_skin_active(app) {
+        "none".to_string()
+    } else {
+        previewed
+    };
+
+    // The window snapshot waits on the main thread, so it is taken before PEEK_FINALIZE_LOCK;
+    // the snap itself is applied under the lock below.
     #[cfg(target_os = "macos")]
-    let detected = {
+    let (detected, macos_snap) = {
         let detected = previewed;
+        let mut macos_snap: Option<(f64, f64)> = None;
         if detected == "left" || detected == "right" {
             if let Some(snap) = macos_window::drag_snapshot(app) {
                 let screen_pairs: Vec<((f64, f64, f64, f64), (f64, f64, f64, f64))> = snap
@@ -2055,12 +2158,12 @@ fn finalize_peek_edge_for_app(app: &AppHandle) -> String {
                         snap.height,
                         vis,
                     ) {
-                        macos_window::set_window_origin(app, sx, sy);
+                        macos_snap = Some((sx, sy));
                     }
                 }
             }
         }
-        detected
+        (detected, macos_snap)
     };
 
     #[cfg(not(target_os = "macos"))]
@@ -2175,11 +2278,34 @@ fn finalize_peek_edge_for_app(app: &AppHandle) -> String {
         detected
     };
 
+    // Re-check the selection, snap, store and announce as one step under PEEK_FINALIZE_LOCK, so a
+    // workshop skin selected while this drag finished is never followed by a snap or stale edge.
+    let _peek_guard = PEEK_FINALIZE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let workshop_now = workshop_skin_active(app);
+    let detected = if workshop_now {
+        "none".to_string()
+    } else {
+        detected
+    };
+    #[cfg(target_os = "macos")]
+    if !workshop_now {
+        if let Some((sx, sy)) = macos_snap {
+            macos_window::set_window_origin(app, sx, sy);
+        }
+    }
     if let Ok(mut guard) = state.peek_edge.lock() {
         *guard = detected.clone();
     }
-    let _ = app.emit("kuro-peek-edge", detected.clone());
+    let _ = app.emit("tapwhisker-peek-edge", detected.clone());
     detected
+}
+
+fn workshop_skin_active(app: &AppHandle) -> bool {
+    app.state::<AppState>()
+        .settings
+        .lock()
+        .map(|s| s.workshop_skin_id.is_some())
+        .unwrap_or(false)
 }
 
 #[tauri::command]
@@ -2241,7 +2367,7 @@ static LINUX_LIVE_PREVIEW_RAN: AtomicBool = AtomicBool::new(false);
 /// On Linux, `gtk::Window::begin_move_drag` (`startDragging()`) returns immediately (~1ms)
 /// before the user actually releases the mouse button. This command blocks until X11 `Button1Mask`
 /// is released while running the same `pulled_from_edge` suppression + 200ms dwell live
-/// `kuro-peek-preview` loop used on Windows and macOS. Returns `false` on pure Wayland without X11
+/// `tapwhisker-peek-preview` loop used on Windows and macOS. Returns `false` on pure Wayland without X11
 /// so the frontend can fall back to awaiting `mouseUp`.
 #[tauri::command]
 async fn wait_linux_drag_end(app: AppHandle) -> bool {
@@ -2258,7 +2384,7 @@ async fn wait_linux_drag_end(app: AppHandle) -> bool {
             })
             .unwrap_or_else(|_| "none".to_string());
         if pulled_from_edge != "none" {
-            let _ = app.emit("kuro-peek-edge", "none");
+            let _ = app.emit("tapwhisker-peek-edge", "none");
         }
         let peek_preview_state = state.peek_preview_edge.clone();
         if let Ok(mut g) = peek_preview_state.lock() {
@@ -2343,7 +2469,7 @@ async fn wait_linux_drag_end(app: AppHandle) -> bool {
                                     if let Ok(mut g) = peek_preview_state.lock() {
                                         *g = "none".to_string();
                                     }
-                                    let _ = drag_app.emit("kuro-peek-preview", "none");
+                                    let _ = drag_app.emit("tapwhisker-peek-preview", "none");
                                 }
                             } else {
                                 if raw_edge != candidate_edge {
@@ -2357,7 +2483,7 @@ async fn wait_linux_drag_end(app: AppHandle) -> bool {
                                     if let Ok(mut g) = peek_preview_state.lock() {
                                         *g = raw_edge.to_string();
                                     }
-                                    let _ = drag_app.emit("kuro-peek-preview", raw_edge);
+                                    let _ = drag_app.emit("tapwhisker-peek-preview", raw_edge);
                                 }
                             }
                         }
@@ -2509,7 +2635,7 @@ fn save_window_pos(app: AppHandle) {
         };
         if let Some(settings) = unpinned {
             let _ = macos_window::refresh_menu(&handle);
-            let _ = handle.emit("kuro-settings", settings);
+            let _ = handle.emit("tapwhisker-settings", settings);
         }
     });
 }
@@ -2557,10 +2683,375 @@ pub fn apply_breed_and_save(app: &AppHandle, breed: &str) {
     let updated = {
         let mut s = state.settings.lock().unwrap();
         s.cat_breed = normalized;
+        s.workshop_skin_id = None;
         save_settings(&s);
         s.clone()
     };
-    let _ = app.emit("kuro-settings", updated);
+    let _ = app.emit("tapwhisker-settings", updated);
+}
+
+#[tauri::command]
+async fn list_keyboard_themes() -> Vec<keyboard_themes::KeyboardThemeMeta> {
+    tauri::async_runtime::spawn_blocking(|| keyboard_themes::list(&keyboard_themes::store_root()))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn get_keyboard_theme(id: String) -> Result<String, keyboard_themes::KeyboardThemeError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        keyboard_themes::read(&keyboard_themes::store_root(), id.trim())
+    })
+    .await
+    .map_err(|e| keyboard_themes::KeyboardThemeError::new("notFound", e.to_string()))?
+}
+
+#[tauri::command]
+async fn import_keyboard_theme(
+    content: String,
+    source: Option<content_store::ItemSource>,
+) -> Result<keyboard_themes::ImportOutcome, keyboard_themes::KeyboardThemeError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        keyboard_themes::import_from(&keyboard_themes::store_root(), &content, now_millis(), source)
+    })
+    .await
+    .map_err(|e| keyboard_themes::KeyboardThemeError::new("saveFailed", e.to_string()))?
+}
+
+/// Sets (or with `None` resets to the default) the keyboard theme: a built-in id or an imported
+/// theme. Written to disk before it becomes live, so a failed save keeps the current theme.
+#[tauri::command]
+fn select_keyboard_theme(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: Option<String>,
+) -> Result<AppSettings, keyboard_themes::KeyboardThemeError> {
+    let next = match id.map(|raw| raw.trim().to_string()).filter(|v| !v.is_empty()) {
+        Some(clean) if keyboard_themes::is_builtin(&clean) => Some(clean),
+        Some(clean) => {
+            let clean = clean.to_ascii_lowercase();
+            if !keyboard_themes::exists(&keyboard_themes::store_root(), &clean) {
+                return Err(keyboard_themes::KeyboardThemeError::new("notFound", clean));
+            }
+            Some(clean)
+        }
+        None => None,
+    };
+    let updated = {
+        let mut s = state.settings.lock().unwrap();
+        let mut candidate = s.clone();
+        candidate.keyboard_theme_id = next;
+        config::try_save_settings(&candidate).map_err(|e| {
+            keyboard_themes::KeyboardThemeError::new("saveFailed", e.to_string())
+        })?;
+        *s = candidate.clone();
+        candidate
+    };
+    // Outside the lock: Rust listeners of this event (tray checkmarks) may wait on the main thread.
+    let _ = app.emit("tapwhisker-settings", updated.clone());
+    Ok(updated)
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[tauri::command]
+async fn list_workshop_accessories() -> Vec<accessories::AccessoryMeta> {
+    tauri::async_runtime::spawn_blocking(|| accessories::list(&accessories::store_root()))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn get_workshop_accessory(id: String) -> Result<String, accessories::AccessoryError> {
+    tauri::async_runtime::spawn_blocking(move || accessories::read(&accessories::store_root(), id.trim()))
+        .await
+        .map_err(|e| accessories::AccessoryError::new("notFound", e.to_string()))?
+}
+
+#[tauri::command]
+async fn import_workshop_accessory(
+    content: String,
+    source: Option<content_store::ItemSource>,
+) -> Result<accessories::ImportOutcome, accessories::AccessoryError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        accessories::import_from(&accessories::store_root(), &content, now_millis(), source)
+    })
+    .await
+    .map_err(|e| accessories::AccessoryError::new("saveFailed", e.to_string()))?
+}
+
+/// Sets the worn accessories (in order). Unknown ids are dropped and the list is capped at the
+/// workshop's decoration limit; saved before it becomes live.
+#[tauri::command]
+fn set_worn_accessories(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<AppSettings, accessories::AccessoryError> {
+    let next = config::normalize_accessory_ids(&ids);
+    let updated = {
+        let mut s = state.settings.lock().unwrap();
+        let mut candidate = s.clone();
+        candidate.workshop_accessory_ids = next;
+        config::try_save_settings(&candidate)
+            .map_err(|e| accessories::AccessoryError::new("saveFailed", e.to_string()))?;
+        *s = candidate.clone();
+        candidate
+    };
+    // Outside the lock: Rust listeners of this event (tray checkmarks) may wait on the main thread.
+    let _ = app.emit("tapwhisker-settings", updated.clone());
+    Ok(updated)
+}
+
+/// Deletes a stored accessory, taking it off first when it is worn.
+#[tauri::command]
+async fn delete_workshop_accessory(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<accessories::AccessoryMeta>, accessories::AccessoryError> {
+    let id = id.trim().to_ascii_lowercase();
+    let worn = state.settings.lock().unwrap().workshop_accessory_ids.clone();
+    if worn.contains(&id) {
+        let rest: Vec<String> = worn.into_iter().filter(|w| *w != id).collect();
+        set_worn_accessories(app.clone(), state.clone(), rest)?;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = accessories::store_root();
+        accessories::remove(&root, &id).map(|()| accessories::list(&root))
+    })
+    .await
+    .map_err(|e| accessories::AccessoryError::new("deleteFailed", e.to_string()))?
+}
+
+/// Installs a newer plaza version of a stored item (`kind`: `skin`, `keyboard` or `accessory`):
+/// imports `content`, moves the selection (or the worn slot) from `old_id` to the new item, then
+/// deletes the old one.
+#[tauri::command]
+async fn update_workshop_item(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    kind: String,
+    old_id: String,
+    content: String,
+    source: content_store::ItemSource,
+) -> Result<content_store::ImportOutcome, content_store::StoreError> {
+    let old_id = old_id.trim().to_ascii_lowercase();
+    let kind_for_import = kind.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let now = now_millis();
+        let source = Some(source);
+        match kind_for_import.as_str() {
+            "skin" => workshop_skins::import_from(&workshop_skins::store_root(), &content, now, source),
+            "keyboard" => keyboard_themes::import_from(&keyboard_themes::store_root(), &content, now, source),
+            "accessory" => accessories::import_from(&accessories::store_root(), &content, now, source),
+            other => Err(content_store::StoreError::invalid(format!("未知类型 {other}"))),
+        }
+    })
+    .await
+    .map_err(|e| content_store::StoreError::new("saveFailed", e.to_string()))??;
+    let new_id = outcome.skin.id.clone();
+    if new_id == old_id {
+        return Ok(outcome);
+    }
+    let (skin_id, theme_id, worn) = {
+        let s = state.settings.lock().unwrap();
+        (s.workshop_skin_id.clone(), s.keyboard_theme_id.clone(), s.workshop_accessory_ids.clone())
+    };
+    match kind.as_str() {
+        "skin" => {
+            if skin_id.as_deref() == Some(old_id.as_str()) {
+                select_workshop_skin(app.clone(), state.clone(), Some(new_id.clone())).await?;
+            }
+            let _ = workshop_skins::remove(&workshop_skins::store_root(), &old_id);
+            let _ = app.emit(
+                "tapwhisker-workshop-skins",
+                workshop_skins::list(&workshop_skins::store_root()),
+            );
+        }
+        "keyboard" => {
+            if theme_id.as_deref() == Some(old_id.as_str()) {
+                select_keyboard_theme(app.clone(), state.clone(), Some(new_id.clone()))?;
+            }
+            let _ = keyboard_themes::remove(&keyboard_themes::store_root(), &old_id);
+        }
+        _ => {
+            if worn.contains(&old_id) {
+                let next: Vec<String> = worn
+                    .into_iter()
+                    .map(|w| if w == old_id { new_id.clone() } else { w })
+                    .collect();
+                set_worn_accessories(app.clone(), state.clone(), next)?;
+            }
+            let _ = accessories::remove(&accessories::store_root(), &old_id);
+        }
+    }
+    Ok(outcome)
+}
+
+/// Opens the workshop plaza window (`plaza.html`), or brings it forward when it is already open.
+#[tauri::command]
+async fn open_plaza_window(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    close_context_menu(app.clone());
+    let tab = match tab.as_deref() {
+        Some("keyboards") => "keyboards",
+        Some("accessories") => "accessories",
+        _ => "skins",
+    };
+    if let Some(existing) = app.get_webview_window("plaza") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        let _ = existing.emit("tapwhisker-plaza-tab", tab);
+        return Ok(());
+    }
+    let window = tauri::WebviewWindowBuilder::new(
+        &app,
+        "plaza",
+        tauri::WebviewUrl::App(format!("plaza.html?tab={tab}").into()),
+    )
+    .title("TapWhisker")
+    .inner_size(1000.0, 700.0)
+    .min_inner_size(820.0, 600.0)
+    .resizable(true)
+    .center()
+    // Same browser args as every other window (WebView2 shares one user data folder).
+    .additional_browser_args(WEBVIEW_BROWSER_ARGS)
+    .build()
+    .map_err(|err| err.to_string())?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+/// Deletes an imported keyboard theme. When it is the active theme, the default theme is saved
+/// first, so a failed save leaves both the theme and the file in place.
+#[tauri::command]
+async fn delete_keyboard_theme(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<keyboard_themes::KeyboardThemeMeta>, keyboard_themes::KeyboardThemeError> {
+    let id = id.trim().to_ascii_lowercase();
+    let active = state.settings.lock().unwrap().keyboard_theme_id.as_deref() == Some(id.as_str());
+    if active {
+        select_keyboard_theme(app.clone(), state.clone(), None)?;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = keyboard_themes::store_root();
+        keyboard_themes::remove(&root, &id).map(|()| keyboard_themes::list(&root))
+    })
+    .await
+    .map_err(|e| keyboard_themes::KeyboardThemeError::new("deleteFailed", e.to_string()))?
+}
+
+/// Deletes an imported workshop skin. When it is the active skin, the selection is cleared first
+/// (the pet goes back to the regular cat), so a failed save leaves both the skin and the file in place.
+#[tauri::command]
+async fn delete_workshop_skin(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<workshop_skins::WorkshopSkinMeta>, workshop_skins::WorkshopSkinError> {
+    let id = id.trim().to_ascii_lowercase();
+    let active = state.settings.lock().unwrap().workshop_skin_id.as_deref() == Some(id.as_str());
+    if active {
+        select_workshop_skin(app.clone(), state.clone(), None).await?;
+    }
+    let list = tauri::async_runtime::spawn_blocking(move || {
+        let root = workshop_skins::store_root();
+        workshop_skins::remove(&root, &id).map(|()| workshop_skins::list(&root))
+    })
+    .await
+    .map_err(|e| workshop_skins::WorkshopSkinError::new("deleteFailed", e.to_string()))??;
+    let _ = app.emit("tapwhisker-workshop-skins", list.clone());
+    Ok(list)
+}
+
+#[tauri::command]
+async fn list_workshop_skins() -> Vec<workshop_skins::WorkshopSkinMeta> {
+    tauri::async_runtime::spawn_blocking(|| workshop_skins::list(&workshop_skins::store_root()))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn get_workshop_skin(id: String) -> Result<String, workshop_skins::WorkshopSkinError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        workshop_skins::read(&workshop_skins::store_root(), id.trim())
+    })
+    .await
+    .map_err(|e| workshop_skins::WorkshopSkinError::new("notFound", e.to_string()))?
+}
+
+#[tauri::command]
+async fn import_workshop_skin(
+    app: AppHandle,
+    content: String,
+    source: Option<content_store::ItemSource>,
+) -> Result<workshop_skins::ImportOutcome, workshop_skins::WorkshopSkinError> {
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        workshop_skins::import_from(&workshop_skins::store_root(), &content, now_millis(), source)
+    })
+    .await
+    .map_err(|e| workshop_skins::WorkshopSkinError::new("saveFailed", e.to_string()))??;
+    let _ = app.emit(
+        "tapwhisker-workshop-skins",
+        workshop_skins::list(&workshop_skins::store_root()),
+    );
+    Ok(outcome)
+}
+
+/// Sets (or with `None` clears) the active workshop skin. The new selection is written to disk
+/// before it becomes live, so a failed save leaves the current selection untouched. Async so it
+/// runs off the main thread while it waits for PEEK_FINALIZE_LOCK.
+#[tauri::command]
+async fn select_workshop_skin(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: Option<String>,
+) -> Result<AppSettings, workshop_skins::WorkshopSkinError> {
+    let next = match id.map(|raw| raw.trim().to_ascii_lowercase()).filter(|v| !v.is_empty()) {
+        Some(clean) => {
+            if !workshop_skins::exists(&workshop_skins::store_root(), &clean) {
+                return Err(workshop_skins::WorkshopSkinError::new("notFound", clean));
+            }
+            Some(clean)
+        }
+        None => None,
+    };
+    let updated = {
+        // Serialized with the end of a drag; see `finalize_peek_edge_for_app`.
+        let _peek_guard = PEEK_FINALIZE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let updated = {
+            let mut s = state.settings.lock().unwrap();
+            let mut candidate = s.clone();
+            candidate.workshop_skin_id = next;
+            config::try_save_settings(&candidate).map_err(|e| {
+                workshop_skins::WorkshopSkinError::new("saveFailed", e.to_string())
+            })?;
+            *s = candidate.clone();
+            candidate
+        };
+        if updated.workshop_skin_id.is_some() {
+            if let Ok(mut guard) = state.peek_preview_edge.lock() {
+                *guard = "none".to_string();
+            }
+            if let Ok(mut guard) = state.peek_edge.lock() {
+                *guard = "none".to_string();
+            }
+            let _ = app.emit("tapwhisker-peek-preview", "none");
+            let _ = app.emit("tapwhisker-peek-edge", "none");
+        }
+        updated
+    };
+    // Outside the lock: Rust listeners of this event (tray checkmarks) may wait on the main thread.
+    let _ = app.emit("tapwhisker-settings", updated.clone());
+    Ok(updated)
 }
 
 pub fn reload_and_emit_all(app: &AppHandle) {
@@ -2647,8 +3138,8 @@ pub fn reload_and_emit_all(app: &AppHandle) {
         }
     }
 
-    let _ = app.emit("kuro-cats", cats);
-    let _ = app.emit("kuro-settings", disk_settings);
+    let _ = app.emit("tapwhisker-cats", cats);
+    let _ = app.emit("tapwhisker-settings", disk_settings);
 }
 
 fn file_mtime(path: &std::path::Path) -> Option<SystemTime> {
@@ -2692,7 +3183,7 @@ pub fn apply_scale_and_save(app: &AppHandle, scale: f64) {
         save_settings(&s);
         s.clone()
     };
-    let _ = app.emit("kuro-settings", updated);
+    let _ = app.emit("tapwhisker-settings", updated);
 }
 
 pub fn apply_keyboard_layout_and_save(app: &AppHandle, layout: &str) {
@@ -2715,7 +3206,7 @@ pub fn apply_keyboard_layout_and_save(app: &AppHandle, layout: &str) {
     if updated.live_capture_enabled {
         sync_live_capture_window(app, true, &updated.keyboard_layout);
     }
-    let _ = app.emit("kuro-settings", updated);
+    let _ = app.emit("tapwhisker-settings", updated);
 }
 
 pub fn apply_keyboard_orientation_and_save(app: &AppHandle, orientation: &str) {
@@ -2727,19 +3218,7 @@ pub fn apply_keyboard_orientation_and_save(app: &AppHandle, orientation: &str) {
         save_settings(&s);
         s.clone()
     };
-    let _ = app.emit("kuro-settings", updated);
-}
-
-pub fn apply_tail_key_mode_and_save(app: &AppHandle, mode: &str) {
-    let normalized = normalize_tail_key_mode(mode);
-    let state = app.state::<AppState>();
-    let updated = {
-        let mut s = state.settings.lock().unwrap();
-        s.tail_key_mode = normalized;
-        save_settings(&s);
-        s.clone()
-    };
-    let _ = app.emit("kuro-settings", updated);
+    let _ = app.emit("tapwhisker-settings", updated);
 }
 
 #[cfg(target_os = "macos")]
@@ -2936,7 +3415,7 @@ fn win_is_iconic(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
 }
 
 /// Returns true for Windows remote-desktop / VM console windows that should NEVER be covered by
-/// KuroCat when running fullscreen on the same monitor (#40).
+/// TapWhisker when running fullscreen on the same monitor (#40).
 #[cfg(any(windows, test))]
 pub(crate) fn is_remote_desktop_window(class_name: &str, exe_name: &str) -> bool {
     if class_name.eq_ignore_ascii_case("TscShellContainerClass") {
@@ -3147,20 +3626,20 @@ fn win_is_ignored_shell_window(hwnd: windows_sys::Win32::Foundation::HWND) -> bo
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum WinYieldAction {
     None,
-    /// An overlapping shell flyout or toast popup is already above KuroCat; suppress topmost fight.
+    /// An overlapping shell flyout or toast popup is already above TapWhisker; suppress topmost fight.
     HoldBelow,
-    /// Place KuroCat directly beneath a topmost flyout/toast while staying above normal windows.
+    /// Place TapWhisker directly beneath a topmost flyout/toast while staying above normal windows.
     PlaceBelowTopmost(isize),
     /// Temporarily drop HWND_TOPMOST behind a fullscreen Remote Desktop or non-topmost shell flyout.
     DemoteBehind(isize),
 }
 
-/// Checks whether KuroCat should yield its `HWND_TOPMOST` Z-order on Windows (#40):
-/// 1. Fullscreen Remote Desktop (`mstsc.exe` / `TscShellContainerClass`, etc.) overlapping KuroCat.
-/// 2. Visible, uncloaked Windows 10/11 Shell flyouts overlapping KuroCat (Clock Calendar,
+/// Checks whether TapWhisker should yield its `HWND_TOPMOST` Z-order on Windows (#40):
+/// 1. Fullscreen Remote Desktop (`mstsc.exe` / `TscShellContainerClass`, etc.) overlapping TapWhisker.
+/// 2. Visible, uncloaked Windows 10/11 Shell flyouts overlapping TapWhisker (Clock Calendar,
 ///    Notification Center, Quick Settings, Tray Overflow, Windows Toast Notifications).
 /// 3. Small/medium `WS_EX_TOPMOST` + (`WS_EX_TOOLWINDOW` | `WS_EX_NOACTIVATE`) notification toast
-///    popups from other apps (e.g. Telegram, WeChat, QQ, Slack) overlapping KuroCat.
+///    popups from other apps (e.g. Telegram, WeChat, QQ, Slack) overlapping TapWhisker.
 #[cfg(windows)]
 fn win_detect_yield_action(
     our_hwnd: windows_sys::Win32::Foundation::HWND,
@@ -3177,7 +3656,7 @@ fn win_detect_yield_action(
         return WinYieldAction::None;
     }
 
-    // 1. Fullscreen Remote Desktop client in the foreground overlapping KuroCat -> yield behind it.
+    // 1. Fullscreen Remote Desktop client in the foreground overlapping TapWhisker -> yield behind it.
     if !fg_hwnd.is_null() && fg_hwnd != our_hwnd && !win_is_iconic(fg_hwnd) {
         let fg_cls = win_window_class_name(fg_hwnd);
         let fg_exe = win_process_exe_name(fg_hwnd);
@@ -3563,7 +4042,7 @@ where
 }
 
 /// Creates a per-session named Win32 Event (`Local\...`) with a permissive DACL so both
-/// standard-integrity and elevated (or cross-admin-credential UAC) KuroCat processes within
+/// standard-integrity and elevated (or cross-admin-credential UAC) TapWhisker processes within
 /// the same interactive logon session can reliably signal each other.
 #[cfg(windows)]
 fn win_create_session_event(
@@ -3621,7 +4100,7 @@ fn win_signal_named_event(name: &str) -> bool {
 /// If `child_process` unexpectedly ended up inside our kill-on-close Job Object (e.g. when UAC
 /// is disabled and `ShellExecuteExW("runas")` spawns a direct child instead of going through
 /// `AppInfo`), clear `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` before exiting so the OS kernel does
-/// not terminate the newly restarted KuroCat instance when the old process exits.
+/// not terminate the newly restarted TapWhisker instance when the old process exits.
 #[cfg(windows)]
 fn win_disarm_job_kill_if_child_in_job(
     child_process: windows_sys::Win32::Foundation::HANDLE,
@@ -3678,94 +4157,94 @@ fn win_admin_restart_alert_text(lang: &str, kind: &str, detail: Option<&str>) ->
         .unwrap_or_default();
     match (lang, kind) {
         ("zh-TW", "handoff_timeout") => (
-            "KuroCat 無法切換為管理員模式".to_string(),
+            "TapWhisker 無法切換為管理員模式".to_string(),
             format!(
-                "新的管理員實例未能順利啟動，已保留目前執行中的 KuroCat。\n如需管理員權限，請先完全退出 KuroCat，再右鍵以管理員身分執行。{}",
+                "新的管理員實例未能順利啟動，已保留目前執行中的 TapWhisker。\n如需管理員權限，請先完全退出 TapWhisker，再右鍵以管理員身分執行。{}",
                 suffix
             ),
         ),
         ("zh-TW", "lock_busy") => (
-            "KuroCat 重新啟動交接逾時".to_string(),
+            "TapWhisker 重新啟動交接逾時".to_string(),
             format!(
-                "舊的 KuroCat 實例仍佔用單實例鎖，新的實例無法接管並已取消啟動。\n請先完全退出原本的 KuroCat 後再試一次。{}",
+                "舊的 TapWhisker 實例仍佔用單實例鎖，新的實例無法接管並已取消啟動。\n請先完全退出原本的 TapWhisker 後再試一次。{}",
                 suffix
             ),
         ),
         ("zh-TW", "startup_error") => (
-            "KuroCat 啟動失敗".to_string(),
-            format!("KuroCat 初始化視窗或 WebView2 時發生錯誤。{}", suffix),
+            "TapWhisker 啟動失敗".to_string(),
+            format!("TapWhisker 初始化視窗或 WebView2 時發生錯誤。{}", suffix),
         ),
         ("ja-JP", "handoff_timeout") => (
-            "KuroCat 管理者モードへの切り替えに失敗".to_string(),
+            "TapWhisker 管理者モードへの切り替えに失敗".to_string(),
             format!(
-                "管理者権限の新しいインスタンスが起動しなかったため、現在の KuroCat を維持しました。\n完全に終了してから右クリックで「管理者として実行」をお試しください。{}",
+                "管理者権限の新しいインスタンスが起動しなかったため、現在の TapWhisker を維持しました。\n完全に終了してから右クリックで「管理者として実行」をお試しください。{}",
                 suffix
             ),
         ),
         ("ja-JP", "lock_busy") => (
-            "KuroCat 再起動の引き継ぎがタイムアウト".to_string(),
+            "TapWhisker 再起動の引き継ぎがタイムアウト".to_string(),
             format!(
-                "以前の KuroCat がまだ終了していないため、新しいインスタンスを起動できませんでした。\n一度終了してから再度起動してください。{}",
+                "以前の TapWhisker がまだ終了していないため、新しいインスタンスを起動できませんでした。\n一度終了してから再度起動してください。{}",
                 suffix
             ),
         ),
         ("ja-JP", "startup_error") => (
-            "KuroCat の起動に失敗".to_string(),
+            "TapWhisker の起動に失敗".to_string(),
             format!("ウィンドウまたは WebView2 の初期化中にエラーが発生しました。{}", suffix),
         ),
         ("ko-KR", "handoff_timeout") => (
-            "KuroCat 관리자 모드 전환 실패".to_string(),
+            "TapWhisker 관리자 모드 전환 실패".to_string(),
             format!(
-                "새 관리자 인스턴스가 정상적으로 시작되지 않아 현재 KuroCat을 계속 유지했습니다.\n완전히 종료한 뒤 마우스 오른쪽 버튼으로 '관리자 권한으로 실행'을 시도해 주세요.{}",
+                "새 관리자 인스턴스가 정상적으로 시작되지 않아 현재 TapWhisker을 계속 유지했습니다.\n완전히 종료한 뒤 마우스 오른쪽 버튼으로 '관리자 권한으로 실행'을 시도해 주세요.{}",
                 suffix
             ),
         ),
         ("ko-KR", "lock_busy") => (
-            "KuroCat 재시작 인수 시간 초과".to_string(),
+            "TapWhisker 재시작 인수 시간 초과".to_string(),
             format!(
-                "이전 KuroCat 인스턴스가 아직 종료되지 않아 새 인스턴스를 시작하지 못했습니다.\n기존 KuroCat을 완전히 종료한 뒤 다시 실행해 주세요.{}",
+                "이전 TapWhisker 인스턴스가 아직 종료되지 않아 새 인스턴스를 시작하지 못했습니다.\n기존 TapWhisker을 완전히 종료한 뒤 다시 실행해 주세요.{}",
                 suffix
             ),
         ),
         ("ko-KR", "startup_error") => (
-            "KuroCat 시작 실패".to_string(),
+            "TapWhisker 시작 실패".to_string(),
             format!("창 또는 WebView2 초기화 중 오류가 발생했습니다.{}", suffix),
         ),
         ("en-US", "handoff_timeout") => (
-            "KuroCat Admin Restart Failed".to_string(),
+            "TapWhisker Admin Restart Failed".to_string(),
             format!(
-                "The elevated KuroCat instance did not finish starting, so the current instance was kept running.\nTo run as administrator, fully quit KuroCat first and then choose \"Run as administrator\".{}",
+                "The elevated TapWhisker instance did not finish starting, so the current instance was kept running.\nTo run as administrator, fully quit TapWhisker first and then choose \"Run as administrator\".{}",
                 suffix
             ),
         ),
         ("en-US", "lock_busy") => (
-            "KuroCat Restart Handoff Timed Out".to_string(),
+            "TapWhisker Restart Handoff Timed Out".to_string(),
             format!(
-                "The previous KuroCat instance is still holding the single-instance lock, so the new instance could not take over.\nPlease fully quit KuroCat and launch it again.{}",
+                "The previous TapWhisker instance is still holding the single-instance lock, so the new instance could not take over.\nPlease fully quit TapWhisker and launch it again.{}",
                 suffix
             ),
         ),
         ("en-US", "startup_error") => (
-            "KuroCat Failed to Start".to_string(),
-            format!("KuroCat failed to initialize its window or WebView2 runtime.{}", suffix),
+            "TapWhisker Failed to Start".to_string(),
+            format!("TapWhisker failed to initialize its window or WebView2 runtime.{}", suffix),
         ),
         (_, "handoff_timeout") => (
-            "KuroCat 管理员重启未完成".to_string(),
+            "TapWhisker 管理员重启未完成".to_string(),
             format!(
-                "新的管理员实例未能顺利启动，已为你保留当前运行中的 KuroCat。\n如需管理员权限，请先完全退出 KuroCat，再右键选择「以管理员身份运行」。{}",
+                "新的管理员实例未能顺利启动，已为你保留当前运行中的 TapWhisker。\n如需管理员权限，请先完全退出 TapWhisker，再右键选择「以管理员身份运行」。{}",
                 suffix
             ),
         ),
         (_, "lock_busy") => (
-            "KuroCat 重启交接超时".to_string(),
+            "TapWhisker 重启交接超时".to_string(),
             format!(
-                "旧的 KuroCat 实例尚未完全退出并释放单实例锁，新实例未能接管。\n请先完全退出旧实例后重新启动。{}",
+                "旧的 TapWhisker 实例尚未完全退出并释放单实例锁，新实例未能接管。\n请先完全退出旧实例后重新启动。{}",
                 suffix
             ),
         ),
         _ => (
-            "KuroCat 启动失败".to_string(),
-            format!("KuroCat 初始化窗口或 WebView2 时发生错误。{}", suffix),
+            "TapWhisker 启动失败".to_string(),
+            format!("TapWhisker 初始化窗口或 WebView2 时发生错误。{}", suffix),
         ),
     }
 }
@@ -3828,7 +4307,7 @@ pub fn win_restart_as_admin(app: AppHandle) {
         };
 
         let nonce = WIN_HANDOFF_NONCE.fetch_add(1, Ordering::Relaxed);
-        let event_name = format!("Local\\KuroCat.AdminHandoff.{}.{}", current_pid, nonce);
+        let event_name = format!("Local\\TapWhisker.AdminHandoff.{}.{}", current_pid, nonce);
         let handoff_ev = win_create_session_event(&event_name, true);
 
         let verb = to_wide(std::ffi::OsStr::new("runas"));
@@ -4004,6 +4483,102 @@ fn win_wait_for_previous_pid_if_requested() -> WinStartupHandoff {
     }
 
     result
+}
+
+/// Grid over the pet rect (pet-local fractions, row-major from the top-left): 0 = click-through,
+/// 1 = interactive art (keyboard, mouse), 2 = the cat itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PetHitMask {
+    cols: usize,
+    rows: usize,
+    cells: Vec<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PetHitMaskPayload {
+    cols: usize,
+    rows: usize,
+    cells: String,
+}
+
+const PET_HIT_MASK_MAX_DIM: usize = 128;
+
+impl PetHitMask {
+    fn from_payload(payload: PetHitMaskPayload) -> Result<Self, String> {
+        let PetHitMaskPayload { cols, rows, cells } = payload;
+        if cols == 0 || rows == 0 || cols > PET_HIT_MASK_MAX_DIM || rows > PET_HIT_MASK_MAX_DIM {
+            return Err(format!("hit mask size {cols}x{rows} out of range"));
+        }
+        if cells.len() != cols * rows {
+            return Err(format!("hit mask has {} cells, expected {}", cells.len(), cols * rows));
+        }
+        let cells = cells
+            .bytes()
+            .map(|b| match b {
+                b'0' => Ok(0),
+                b'1' => Ok(1),
+                b'2' => Ok(2),
+                _ => Err("hit mask cells must be 0, 1 or 2".to_string()),
+            })
+            .collect::<Result<Vec<u8>, String>>()?;
+        Ok(Self { cols, rows, cells })
+    }
+
+    /// `(over_interactive, over_cat)` for a pet-local point; outside the pet rect is click-through.
+    fn lookup(&self, rx: f64, ry: f64) -> (bool, bool) {
+        if !(0.0..1.0).contains(&rx) || !(0.0..1.0).contains(&ry) {
+            return (false, false);
+        }
+        let col = ((rx * self.cols as f64) as usize).min(self.cols - 1);
+        let row = ((ry * self.rows as f64) as usize).min(self.rows - 1);
+        let cell = self.cells[row * self.cols + col];
+        (cell > 0, cell == 2)
+    }
+}
+
+#[tauri::command]
+fn set_pet_hit_mask(state: State<'_, AppState>, mask: Option<PetHitMaskPayload>) -> Result<(), String> {
+    let next = mask.map(PetHitMask::from_payload).transpose()?;
+    if let Ok(mut guard) = state.pet_hit_mask.lock() {
+        *guard = next;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod pet_hit_mask_tests {
+    use super::*;
+
+    fn mask(cols: usize, rows: usize, cells: &str) -> Result<PetHitMask, String> {
+        PetHitMask::from_payload(PetHitMaskPayload {
+            cols,
+            rows,
+            cells: cells.to_string(),
+        })
+    }
+
+    #[test]
+    fn lookup_maps_pet_local_fractions_to_cells() {
+        // 3x2 grid: top row "012", bottom row "200"
+        let m = mask(3, 2, "012200").unwrap();
+        assert_eq!(m.lookup(0.1, 0.1), (false, false));
+        assert_eq!(m.lookup(0.5, 0.2), (true, false));
+        assert_eq!(m.lookup(0.9, 0.4), (true, true));
+        assert_eq!(m.lookup(0.0, 0.99), (true, true));
+        assert_eq!(m.lookup(0.99, 0.99), (false, false));
+        assert_eq!(m.lookup(-0.01, 0.5), (false, false));
+        assert_eq!(m.lookup(0.5, 1.0), (false, false));
+        assert_eq!(m.lookup(f64::NAN, 0.5), (false, false));
+    }
+
+    #[test]
+    fn malformed_masks_are_rejected() {
+        assert!(mask(0, 2, "").is_err());
+        assert!(mask(3, 2, "01220").is_err());
+        assert!(mask(3, 2, "0122x0").is_err());
+        assert!(mask(PET_HIT_MASK_MAX_DIM + 1, 1, &"0".repeat(PET_HIT_MASK_MAX_DIM + 1)).is_err());
+        assert!(mask(42, 44, &"1".repeat(42 * 44)).is_ok());
+    }
 }
 
 fn is_over_interactive_silhouette(rx: f64, ry: f64, is_108: bool, peek_edge: &str) -> (bool, bool) {
@@ -4192,6 +4767,7 @@ fn start_hit_test_loop(
 ) {
     let tail_picker_bounds = app.state::<AppState>().tail_picker_bounds.clone();
     let peek_edge_state = app.state::<AppState>().peek_edge.clone();
+    let pet_hit_mask_state = app.state::<AppState>().pet_hit_mask.clone();
     std::thread::spawn(move || {
         let mut last_ignore: Option<bool> = None;
         let mut last_cursor: (i32, i32) = (i32::MIN, i32::MIN);
@@ -4547,7 +5123,7 @@ fn start_hit_test_loop(
             }
             // Cross-platform #40 Remote Desktop yield for macOS: temporarily drop from
             // `NSStatusWindowLevel` to `NSNormalWindowLevel` while a Remote Desktop client is
-            // frontmost so KuroCat never obscures the remote session, then restore promptly.
+            // frontmost so TapWhisker never obscures the remote session, then restore promptly.
             #[cfg(target_os = "macos")]
             if always_on_top && !is_menu && picker_bounds.is_none() && !is_drag {
                 if unix_last_rdp_check.elapsed() >= Duration::from_millis(450) {
@@ -4609,7 +5185,13 @@ fn start_hit_test_loop(
                     (false, false)
                 }
             } else if inside_pet {
-                is_over_interactive_silhouette(pet_rx, pet_ry, is_108, &cur_peek)
+                let mask_hit = pet_hit_mask_state
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|m| m.lookup(pet_rx, pet_ry)));
+                mask_hit.unwrap_or_else(|| {
+                    is_over_interactive_silhouette(pet_rx, pet_ry, is_108, &cur_peek)
+                })
             } else {
                 (false, false)
             };
@@ -4815,7 +5397,7 @@ fn start_hit_test_loop(
                 last_effective_locked = effective_locked;
                 last_cursor_emit = Instant::now();
                 let _ = app.emit(
-                    "kuro-cursor",
+                    "tapwhisker-cursor",
                     WindowCursorInfo {
                         rel_x: pet_rx,
                         rel_y: pet_ry,
@@ -4855,7 +5437,7 @@ fn win_needs_win7_ulw() -> bool {
     use std::sync::OnceLock;
     static NEEDS_ULW: OnceLock<bool> = OnceLock::new();
     *NEEDS_ULW.get_or_init(|| {
-        for var in ["KUROCAT_WIN7_ULW", "KUROCAT_WIN7_MASK"] {
+        for var in ["TAPWHISKER_WIN7_ULW", "TAPWHISKER_WIN7_MASK"] {
             if let Ok(v) = std::env::var(var) {
                 let t = v.trim();
                 if t == "1" || t.eq_ignore_ascii_case("true") {
@@ -5040,7 +5622,7 @@ fn win_elevated_webview2_user_data_folder(
     exe_dir: &std::path::Path,
 ) -> std::path::PathBuf {
     local_app_data
-        .map(|base| base.join("com.kurocat.pet").join("EBWebView-Admin"))
+        .map(|base| base.join("com.gcdm.tapwhisker").join("EBWebView-Admin"))
         .unwrap_or_else(|| exe_dir.join("WebView2Data-Admin"))
 }
 
@@ -5070,7 +5652,7 @@ fn win_configure_local_webview2_runtime() {
     {
         let udf = std::env::var_os("LOCALAPPDATA")
             .map(std::path::PathBuf::from)
-            .map(|base| base.join("KuroCat").join("EBWebView-Win7"))
+            .map(|base| base.join("TapWhisker").join("EBWebView-Win7"))
             .unwrap_or_else(|| dir.join("WebView2Data"));
         let _ = std::fs::create_dir_all(&udf);
         std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &udf);
@@ -5128,7 +5710,7 @@ const WIN_JOB_LIMIT_FLAGS: u32 = {
 };
 
 /// WebView2 spawns its `msedgewebview2.exe` browser/GPU/renderer helpers as ordinary
-/// child processes. When KuroCat dies hard (crash or Task Manager "End task"), nothing
+/// child processes. When TapWhisker dies hard (crash or Task Manager "End task"), nothing
 /// gets to run our exit code and the whole helper tree can survive as orphans.
 ///
 /// Assigning ourselves to a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object before Tauri
@@ -5177,9 +5759,9 @@ static WINDOWS_SINGLE_INSTANCE_MUTEX: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(windows)]
-const WIN_SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\KuroCat.SingleInstance.Mutex";
+const WIN_SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\TapWhisker.SingleInstance.Mutex";
 #[cfg(windows)]
-const WIN_SINGLE_INSTANCE_WAKE_EVENT: &str = "Local\\KuroCat.ShowExisting.Event";
+const WIN_SINGLE_INSTANCE_WAKE_EVENT: &str = "Local\\TapWhisker.ShowExisting.Event";
 
 #[cfg(windows)]
 fn win_try_acquire_named_mutex(name: &str) -> Result<usize, bool> {
@@ -5334,7 +5916,7 @@ fn acquire_single_instance_lock(wait_briefly: bool) -> bool {
 
         let dir = config::app_data_dir();
         let _ = std::fs::create_dir_all(&dir);
-        let lock_path = dir.join("kurocat.lock");
+        let lock_path = dir.join("tapwhisker.lock");
         let (attempts, delay_ms) = if wait_briefly { (80, 100) } else { (6, 60) };
         for i in 0..attempts {
             let Ok(file) = OpenOptions::new()
@@ -5416,7 +5998,7 @@ fn select_linux_webkit_env(
     has_wayland_display: bool,
     has_x11_display: bool,
     has_gdk_backend_override: bool,
-    has_kurocat_wayland_override: bool,
+    has_tapwhisker_wayland_override: bool,
 ) -> LinuxWebkitEnvPlan {
     let needs_shm_fallback = nvidia_driver || kylin_or_software_gl;
     let supports_force_shm = webkit_ver.map_or(true, |(maj, min, _)| (maj, min) >= (2, 44));
@@ -5433,7 +6015,7 @@ fn select_linux_webkit_env(
     let prefer_x11 = has_wayland_display
         && has_x11_display
         && !has_gdk_backend_override
-        && !has_kurocat_wayland_override;
+        && !has_tapwhisker_wayland_override;
 
     LinuxWebkitEnvPlan {
         force_shm,
@@ -5605,7 +6187,7 @@ fn linux_configure_display_env() {
         .map(|v| !v.is_empty())
         .unwrap_or(false);
     let has_gdk_backend_override = std::env::var_os("GDK_BACKEND").is_some();
-    let has_kurocat_wayland_override = std::env::var_os("KUROCAT_WAYLAND").is_some();
+    let has_tapwhisker_wayland_override = std::env::var_os("TAPWHISKER_WAYLAND").is_some();
 
     let plan = select_linux_webkit_env(
         webkit_ver,
@@ -5616,7 +6198,7 @@ fn linux_configure_display_env() {
         has_wayland_display,
         has_x11_display,
         has_gdk_backend_override,
-        has_kurocat_wayland_override,
+        has_tapwhisker_wayland_override,
     );
 
     if plan.force_shm {
@@ -5635,7 +6217,7 @@ fn linux_configure_display_env() {
     }
 
     eprintln!(
-        "[kurocat] linux display: webkit={:?} nvidia={} kylin_or_vm={} force_shm={} disable_dmabuf={} nv_no_sync={} prefer_x11={}",
+        "[tapwhisker] linux display: webkit={:?} nvidia={} kylin_or_vm={} force_shm={} disable_dmabuf={} nv_no_sync={} prefer_x11={}",
         webkit_ver,
         nvidia_driver,
         kylin_or_software_gl,
@@ -5682,7 +6264,7 @@ pub fn run() {
         }
         #[cfg(unix)]
         if wait_briefly {
-            eprintln!("[kurocat] single-instance lock still occupied after --wait-pid handoff");
+            eprintln!("[tapwhisker] single-instance lock still occupied after --wait-pid handoff");
         }
         return;
     }
@@ -5729,6 +6311,7 @@ pub fn run() {
             paused_guard,
             peek_edge: Arc::new(Mutex::new("none".to_string())),
             peek_preview_edge: Arc::new(Mutex::new("none".to_string())),
+            pet_hit_mask: Arc::new(Mutex::new(None)),
         })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -5857,7 +6440,7 @@ pub fn run() {
                     reload_and_emit_all(&http_handle);
                 },
                 move |ev| {
-                    let _ = agent_handle.emit("kuro-agent-event", &ev);
+                    let _ = agent_handle.emit("tapwhisker-agent-event", &ev);
                     if let Ok(raw) = serde_json::to_string(&ev) {
                         obs::broadcast_raw("agentEvent", &raw);
                     }
@@ -5865,17 +6448,17 @@ pub fn run() {
             );
 
             // Forward settings / cats / privacy broadcasts to OBS SSE clients (1ns no-op when OBS is off)
-            handle.listen("kuro-settings", |ev| {
+            handle.listen("tapwhisker-settings", |ev| {
                 obs::broadcast_raw("settings", ev.payload());
             });
-            handle.listen("kuro-cats", |ev| {
+            handle.listen("tapwhisker-cats", |ev| {
                 obs::broadcast_raw("cats", ev.payload());
             });
-            handle.listen("kuro-privacy", |ev| {
+            handle.listen("tapwhisker-privacy", |ev| {
                 let active = ev.payload().trim() == "true";
                 obs::set_privacy_active(active);
             });
-            handle.listen("kuro-game-active", |ev| {
+            handle.listen("tapwhisker-game-active", |ev| {
                 let raw = ev.payload();
                 let active = serde_json::from_str::<serde_json::Value>(raw)
                     .ok()
@@ -5898,25 +6481,25 @@ pub fn run() {
                     let keys: &[u32] = &[0x46, 0x53, 0x41, 0x45, 0x20, 0xA0, 0x4B];
                     for &vk in keys {
                         let _ = demo_handle.emit(
-                            "kuro-input",
+                            "tapwhisker-input",
                             serde_json::json!({ "kind": "keyDown", "vk": vk, "scan": 0, "repeat": false }),
                         );
                         std::thread::sleep(Duration::from_millis(100));
                         let _ = demo_handle.emit(
-                            "kuro-input",
+                            "tapwhisker-input",
                             serde_json::json!({ "kind": "keyUp", "vk": vk, "scan": 0 }),
                         );
                     }
                     let _ = demo_handle.emit(
-                        "kuro-input",
+                        "tapwhisker-input",
                         serde_json::json!({ "kind": "mouseMove", "x": 400, "y": 400, "nx": 0.25, "ny": 0.4 }),
                     );
                     let _ = demo_handle.emit(
-                        "kuro-input",
+                        "tapwhisker-input",
                         serde_json::json!({ "kind": "mouseDown", "button": "left" }),
                     );
                     let _ = demo_handle.emit(
-                        "kuro-input",
+                        "tapwhisker-input",
                         serde_json::json!({ "kind": "keyDown", "vk": 0x4B, "scan": 0, "repeat": false }),
                     );
                 });
@@ -5929,6 +6512,24 @@ pub fn run() {
             get_resolved_locale,
             trim_idle_memory,
             get_cats,
+            list_workshop_skins,
+            get_workshop_skin,
+            import_workshop_skin,
+            select_workshop_skin,
+            list_keyboard_themes,
+            get_keyboard_theme,
+            import_keyboard_theme,
+            select_keyboard_theme,
+            delete_keyboard_theme,
+            delete_workshop_skin,
+            list_workshop_accessories,
+            get_workshop_accessory,
+            import_workshop_accessory,
+            set_worn_accessories,
+            delete_workshop_accessory,
+            update_workshop_item,
+            open_plaza_window,
+            set_pet_hit_mask,
             get_game_active,
             get_admin_status,
             diagnose_macos_input,
@@ -5941,12 +6542,13 @@ pub fn run() {
             open_context_menu,
             close_context_menu,
             close_live_capture_window,
-            open_tail_picker_from_menu,
+            open_key_picker_from_menu,
+            open_photo_skin_window,
             preview_scale,
             preview_opacity,
             set_menu_open,
             set_tail_picker_bounds,
-            save_tail_picker_selection,
+            save_key_picker_selection,
             set_dragging,
             set_peek_edge,
             sync_peek_edge_after_drag,
@@ -5976,7 +6578,7 @@ pub fn run() {
             win_show_message_box(&title, &body, true);
         }
         #[cfg(not(windows))]
-        panic!("error while running KuroCat: {}", err);
+        panic!("error while running TapWhisker: {}", err);
     }
 }
 
@@ -5995,7 +6597,7 @@ mod windows_zorder_tests {
     fn detects_and_recovers_topmost_zorder_without_stealing_focus() {
         let _guard = ZORDER_TEST_LOCK.lock().unwrap();
         let class_name: Vec<u16> = "STATIC\0".encode_utf16().collect();
-        let title: Vec<u16> = "KuroCatZOrderTest\0".encode_utf16().collect();
+        let title: Vec<u16> = "TapWhiskerZOrderTest\0".encode_utf16().collect();
         unsafe {
             let hinst = GetModuleHandleW(std::ptr::null());
             let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
@@ -6125,7 +6727,7 @@ mod windows_zorder_tests {
         // Verify win_place_below_hwnd cleanly slips model beneath a topmost notification popup
         // while keeping model topmost (drop_topmost = false) AND demotes when drop_topmost = true.
         let class_name: Vec<u16> = "STATIC\0".encode_utf16().collect();
-        let title: Vec<u16> = "KuroCatYieldTest\0".encode_utf16().collect();
+        let title: Vec<u16> = "TapWhiskerYieldTest\0".encode_utf16().collect();
         unsafe {
             let hinst = GetModuleHandleW(std::ptr::null());
             let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
@@ -6733,7 +7335,7 @@ mod side_menu_layout_tests {
     fn single_instance_mutex_blocks_duplicate_until_released() {
         use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
-        let name = format!("Local\\KuroCat.UnitTest.Mutex.{}", std::process::id());
+        let name = format!("Local\\TapWhisker.UnitTest.Mutex.{}", std::process::id());
         let first = super::win_try_acquire_named_mutex(&name)
             .expect("first acquire of fresh named mutex must succeed");
         assert_eq!(
@@ -6758,18 +7360,18 @@ mod side_menu_layout_tests {
             "--wait-pid",
             "4242",
             "--handoff-event",
-            "Local\\KuroCat.AdminHandoff.4242.1",
+            "Local\\TapWhisker.AdminHandoff.4242.1",
             "--cleanup-old-exe",
-            "C:\\Users\\test\\KuroCat.exe.old",
+            "C:\\Users\\test\\TapWhisker.exe.old",
         ]);
         assert_eq!(parsed.wait_pid, Some(4242));
         assert_eq!(
             parsed.handoff_event.as_deref(),
-            Some("Local\\KuroCat.AdminHandoff.4242.1")
+            Some("Local\\TapWhisker.AdminHandoff.4242.1")
         );
         assert_eq!(
             parsed.cleanup_old_exe.as_deref(),
-            Some("C:\\Users\\test\\KuroCat.exe.old")
+            Some("C:\\Users\\test\\TapWhisker.exe.old")
         );
     }
 
@@ -6782,7 +7384,7 @@ mod side_menu_layout_tests {
         const WAIT_OBJECT_0: u32 = 0;
         const WAIT_TIMEOUT: u32 = 258;
 
-        let name = format!("Local\\KuroCat.UnitTest.Handoff.{}", std::process::id());
+        let name = format!("Local\\TapWhisker.UnitTest.Handoff.{}", std::process::id());
         let ev = super::win_create_session_event(&name, true);
         assert!(!ev.is_null(), "session event creation must succeed");
         unsafe {
@@ -6802,16 +7404,16 @@ mod side_menu_layout_tests {
     #[test]
     fn elevated_webview2_user_data_folder_isolates_from_standard_profile() {
         let local = std::path::Path::new(r"C:\Users\alice\AppData\Local");
-        let exe_dir = std::path::Path::new(r"C:\Users\alice\AppData\Local\KuroCat");
+        let exe_dir = std::path::Path::new(r"C:\Users\alice\AppData\Local\TapWhisker");
         let isolated = super::win_elevated_webview2_user_data_folder(Some(local), exe_dir);
         assert_eq!(
             isolated,
-            std::path::PathBuf::from(r"C:\Users\alice\AppData\Local\com.kurocat.pet\EBWebView-Admin")
+            std::path::PathBuf::from(r"C:\Users\alice\AppData\Local\com.gcdm.tapwhisker\EBWebView-Admin")
         );
         let fallback = super::win_elevated_webview2_user_data_folder(None, exe_dir);
         assert_eq!(
             fallback,
-            std::path::PathBuf::from(r"C:\Users\alice\AppData\Local\KuroCat\WebView2Data-Admin")
+            std::path::PathBuf::from(r"C:\Users\alice\AppData\Local\TapWhisker\WebView2Data-Admin")
         );
     }
 

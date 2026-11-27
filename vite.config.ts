@@ -11,6 +11,8 @@ export default defineConfig({
         main: path.resolve(__dirname, 'index.html'),
         menu: path.resolve(__dirname, 'menu.html'),
         obs: path.resolve(__dirname, 'obs.html'),
+        photo: path.resolve(__dirname, 'photo.html'),
+        plaza: path.resolve(__dirname, 'plaza.html'),
       },
     },
   },

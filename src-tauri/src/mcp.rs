@@ -11,11 +11,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const SERVER_NAME: &str = "kurocat";
+const SERVER_NAME: &str = "tapwhisker";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Real-time AI Coding Companion / pet interaction payload broadcast to both the desktop
-/// pet window (`kuro-agent-event`) and the OBS Browser Source SSE stream (`agentEvent`).
+/// pet window (`tapwhisker-agent-event`) and the OBS Browser Source SSE stream (`agentEvent`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentCompanionEvent {
@@ -478,7 +478,7 @@ fn post_loopback_json(port: u16, path: &str, payload: &Value) -> bool {
     true
 }
 
-/// CLI entrypoint for `KuroCat --hook` used by Antigravity, Claude Code, WorkBuddy, and Codex hooks.
+/// CLI entrypoint for `TapWhisker --hook` used by Antigravity, Claude Code, WorkBuddy, and Codex hooks.
 /// Never blocks, never slows down the AI host (<=250ms timeout), and always outputs `{}` on stdout.
 pub fn run_hook_cli(args: &[String]) {
     let mut source_hint: Option<String> = None;
@@ -620,7 +620,7 @@ fn cat_skin_properties_schema() -> Value {
         "bodyChubbiness": { "type": "number", "minimum": 0.80, "maximum": 1.25, "description": "Torso chubbiness multiplier (default 1.0)" },
         "spots": {
             "type": "array",
-            "description": "Custom pet markings/spots (up to 16 in 3D, unlimited in 2D). rx/ry are in 2D canvas px (recommended 6..42).",
+            "description": "Custom pet markings/spots. rx/ry are in 2D canvas px (recommended 6..42).",
             "items": {
                 "type": "object",
                 "required": ["part", "x", "y", "rx", "ry", "color"],
@@ -651,7 +651,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "list_cats",
-            "description": "List all available KuroCat desktop pet skins (built-in and custom pets) and show which pet is currently active on screen.",
+            "description": "List all available TapWhisker desktop pet skins (built-in and custom pets) and show which pet is currently active on screen.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -715,7 +715,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "switch_cat",
-            "description": "Switch the active pet displayed on the user's desktop by ID (e.g. 'black', 'ragdoll', 'dafeiyu', or any custom ID).",
+            "description": "Switch the active pet displayed on the user's desktop by ID (e.g. 'black', 'ragdoll', or any custom ID).",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -737,7 +737,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "get_settings",
-            "description": "Read current KuroCat desktop pet settings (active pet, 3D/2D mode, scale, bubbles, purr sound, typing sound, always-on-top, click-through lock, fpsCap, language, privacy guard, OBS, Live Capture window, MCP).",
+            "description": "Read current TapWhisker desktop pet settings (active pet, scale, bubbles, purr sound, typing sound, always-on-top, click-through lock, fpsCap, language, privacy guard, OBS, Live Capture window, MCP).",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -746,22 +746,25 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "update_settings",
-            "description": "Update KuroCat desktop pet settings live across Windows, macOS, and Linux.",
+            "description": "Update TapWhisker desktop pet settings live across Windows, macOS, and Linux.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "catBreed": { "type": "string" },
-                    "renderMode": { "type": "string", "enum": ["2d", "3d"], "description": "Visual engine mode: '2d' or '3d'." },
-                    "collarColor": { "type": "string", "enum": ["none", "red", "blue", "pink", "green"], "description": "Optional 3D collar & gold bell color." },
                     "headphoneMode": { "type": "string", "enum": ["auto", "on", "off"], "description": "Gaming headset mode." },
                     "scale": { "type": "number", "minimum": 0.2, "maximum": 1.5 },
                     "opacity": { "type": "number", "minimum": 0.2, "maximum": 1.0, "description": "Desktop pet overall opacity from 0.2 (20%) to 1.0 (100%, default)." },
                     "keyboardLayout": { "type": "string", "enum": ["65", "108"] },
                     "keyboardOrientation": { "type": "string", "enum": ["cat", "viewer"] },
-                    "tailKeyMode": { "type": "string", "enum": ["smart", "custom", "edge", "off"] },
                     "tailKeyIds": {
                         "type": "array",
-                        "items": { "type": "string" }
+                        "items": { "type": "string" },
+                        "description": "Keys the tail presses (keyboard key ids such as enter, bs, esc). Empty turns the tail off."
+                    },
+                    "hindKeyIds": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Keys a hind leg presses (e.g. space). A key in both lists belongs to the hind leg. Empty turns the hind legs off."
                     },
                     "showKeyBubbles": { "type": "boolean" },
                     "soundEnabled": { "type": "boolean" },
@@ -774,16 +777,16 @@ fn tool_definitions() -> Value {
                     "obsEnabled": { "type": "boolean" },
                     "obsPort": { "type": "integer", "minimum": 1024, "maximum": 65535 },
                     "obsHidePet": { "type": "boolean" },
-                    "liveCaptureEnabled": { "type": "boolean", "description": "Enable/open the borderless chroma-key capture window ('KuroCat Live') for Live Companion Window Capture." },
-                    "liveChromaColor": { "type": "string", "enum": ["blue", "green", "magenta"], "description": "Chroma-key background color for the KuroCat Live capture window ('blue', 'green', or 'magenta')." },
-                    "liveHidePet": { "type": "boolean", "description": "Hide the desktop pet while the KuroCat Live capture window is active." },
+                    "liveCaptureEnabled": { "type": "boolean", "description": "Enable/open the borderless chroma-key capture window ('TapWhisker Live') for Live Companion Window Capture." },
+                    "liveChromaColor": { "type": "string", "enum": ["blue", "green", "magenta"], "description": "Chroma-key background color for the TapWhisker Live capture window ('blue', 'green', or 'magenta')." },
+                    "liveHidePet": { "type": "boolean", "description": "Hide the desktop pet while the TapWhisker Live capture window is active." },
                     "autostart": { "type": "boolean" }
                 }
             }
         },
         {
             "name": "set_agent_status",
-            "description": "Drive KuroCat as an AI Coding Companion: show a floating status bubble above the cat, optionally animate the cat typing code automatically while working, and celebrate or alert when done / waiting / errored.",
+            "description": "Drive TapWhisker as an AI Coding Companion: show a floating status bubble above the cat, optionally animate the cat typing code automatically while working, and celebrate or alert when done / waiting / errored.",
             "inputSchema": {
                 "type": "object",
                 "required": ["status"],
@@ -995,12 +998,6 @@ fn execute_tool(
             if let Some(opacity) = args.get("opacity").and_then(|v| v.as_f64()) {
                 s.opacity = crate::config::normalize_opacity(opacity);
             }
-            if let Some(rm) = args.get("renderMode").and_then(|v| v.as_str()) {
-                s.render_mode = crate::config::normalize_render_mode(rm);
-            }
-            if let Some(cc) = args.get("collarColor").and_then(|v| v.as_str()) {
-                s.collar_color = crate::config::normalize_collar_color(cc);
-            }
             if let Some(hm) = args.get("headphoneMode").and_then(|v| v.as_str()) {
                 s.headphone_mode = crate::config::normalize_headphone_mode(hm);
             }
@@ -1010,16 +1007,17 @@ fn execute_tool(
             if let Some(orient) = args.get("keyboardOrientation").and_then(|v| v.as_str()) {
                 s.keyboard_orientation = crate::config::normalize_keyboard_orientation(orient);
             }
-            if let Some(mode) = args.get("tailKeyMode").and_then(|v| v.as_str()) {
-                s.tail_key_mode = crate::config::normalize_tail_key_mode(mode);
-            }
-            if let Some(arr) = args.get("tailKeyIds").and_then(|v| v.as_array()) {
-                let raw: Vec<String> = arr
-                    .iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect();
-                s.tail_key_ids = crate::config::normalize_tail_key_ids(&raw);
-            }
+            let read_ids = |key: &str| -> Option<Vec<String>> {
+                args.get(key).and_then(|v| v.as_array()).map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+            };
+            let next_tail = read_ids("tailKeyIds").unwrap_or_else(|| s.tail_key_ids.clone());
+            let next_hind = read_ids("hindKeyIds").unwrap_or_else(|| s.hind_key_ids.clone());
+            (s.tail_key_ids, s.hind_key_ids) =
+                crate::config::normalize_limb_key_ids(&next_tail, &next_hind);
             if let Some(b) = args.get("showKeyBubbles").and_then(|v| v.as_bool()) {
                 s.show_key_bubbles = b;
             }
@@ -1147,7 +1145,7 @@ pub fn handle_jsonrpc(
                     "name": SERVER_NAME,
                     "version": SERVER_VERSION
                 },
-                "instructions": "Use get_cat_schema to inspect the custom cat/animal format (including faceShape, jawSquareness, earShape, eyeSquint, and spots[]), upsert_cat or patch_cat to customize the live desktop pet in 2D & 3D, and set_agent_status / trigger_action to animate the pet as a real-time AI coding companion."
+                "instructions": "Use get_cat_schema to inspect the custom cat/animal format (including faceShape, jawSquareness, earShape, eyeSquint, and spots[]), upsert_cat or patch_cat to customize the live desktop pet, and set_agent_status / trigger_action to animate the pet as a real-time AI coding companion."
             }))
         }
         "ping" => Ok(json!({})),
@@ -1174,7 +1172,7 @@ pub fn handle_jsonrpc(
     })
 }
 
-/// Transport 1: Zero-dependency native Stdio MCP server (`KuroCat --mcp`)
+/// Transport 1: Zero-dependency native Stdio MCP server (`TapWhisker --mcp`)
 pub fn run_stdio_mcp() {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -1216,7 +1214,7 @@ pub fn run_stdio_mcp() {
                 let resp = json!({
                     "jsonrpc": "2.0",
                     "id": id,
-                    "result": err_text("MCP server is disabled in KuroCat settings. Enable 'MCP 扩展' in KuroCat's menu or tray.")
+                    "result": err_text("MCP server is disabled in TapWhisker settings. Enable 'MCP 扩展' in TapWhisker's menu or tray.")
                 });
                 let _ = writeln!(out, "{}", resp);
                 let _ = out.flush();
@@ -1393,7 +1391,7 @@ fn handle_http_conn(
             &mut stream,
             "403 Forbidden",
             "application/json; charset=utf-8",
-            r#"{"error":"MCP server is disabled in KuroCat settings"}"#,
+            r#"{"error":"MCP server is disabled in TapWhisker settings"}"#,
         );
         return;
     }

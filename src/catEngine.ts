@@ -9,15 +9,31 @@ import {
 } from './keyboardLayout';
 import { catAudio } from './audio';
 import { resolveCustomSkin, type CatSkinConfig, type ResolvedSkin } from './catSkins';
-import { DaFeiYuRenderer, type DaFeiYuLayout } from './dafeiyuRenderer';
+import {
+  DEFAULT_KEYBOARD_PALETTE_2D,
+  keyboardPalette2D,
+  type KeyboardPalette2D,
+  type KeyboardThemeColors,
+} from './keyboardTheme';
+import {
+  makeLimbKeyConfig,
+  routeKey,
+  sideOfCenter,
+  type LimbKeyConfig,
+  type LimbSide,
+} from './keyRouting';
 
 export const LOGICAL_W = 420;
 export const LOGICAL_H = 440;
-export type CatBreed = 'black' | 'ragdoll' | 'dafeiyu';
+export type CatBreed = 'black' | 'ragdoll';
 export type KeyboardOrientation = 'cat' | 'viewer';
-export type TailKeyMode = 'smart' | 'custom' | 'edge' | 'off';
 
-export const DEFAULT_TAIL_KEY_IDS: readonly string[] = ['enter', 'space', 'bs', 'esc'];
+/** Key-picker overlay: keys of the tail and hind-leg lists, with `target` being the list under edit. */
+export interface KeyPickerState {
+  target: 'tail' | 'hind';
+  tailKeyIds: ReadonlySet<string>;
+  hindKeyIds: ReadonlySet<string>;
+}
 
 export const TAIL_KEY_PRESETS = {
   office: {
@@ -39,8 +55,6 @@ export const TAIL_KEY_PRESETS = {
   },
 } as const;
 
-const EDGE_PROTECTED_WASD_IDS = new Set(['q', 'w', 'e', 'a', 's', 'd', 'z', 'x', 'c', 'space']);
-
 interface Vec2 {
   x: number;
   y: number;
@@ -57,7 +71,56 @@ interface SmearFrame {
 export type CatHitZone = 'nose' | 'chin' | 'tail' | 'head' | 'body' | null;
 export type PeekEdge = 'none' | 'left' | 'right';
 
-type PawMode = 'idle' | 'curled' | 'poke' | 'mouse' | 'groom' | 'stretch' | 'knead' | 'scruff' | 'peek';
+type PawMode =
+  | 'idle'
+  | 'curled'
+  | 'poke'
+  | 'mouse'
+  | 'groom'
+  | 'stretch'
+  | 'knead'
+  | 'scruff'
+  | 'peek'
+  | 'raise';
+
+/** One key held down by a hind leg; `goal` is the key's drawn point on the keyboard. */
+interface HindLegHold {
+  specId: string;
+  goal: Vec2;
+  pressedAt: number;
+  at: number;
+}
+
+/**
+ * A hind leg reaching for a key. `progress` (0 = seated paw, 1 = on the key) eases toward 1 while
+ * a key is held or the minimum hold runs, and back to 0 afterwards; `goal` stays set while retracting.
+ */
+interface HindLegState {
+  side: LimbSide;
+  held: Map<number, HindLegHold>;
+  goal: Vec2 | null;
+  goalLive: Vec2 | null;
+  pressUntil: number;
+  progress: number;
+  squash: number;
+}
+
+function makeHindLegState(side: LimbSide): HindLegState {
+  return {
+    side,
+    held: new Map(),
+    goal: null,
+    goalLive: null,
+    pressUntil: -10000,
+    progress: 0,
+    squash: 0,
+  };
+}
+
+function smootherstep(t: number): number {
+  const x = Math.max(0, Math.min(1, t));
+  return x * x * x * (x * (x * 6 - 15) + 10);
+}
 
 interface PawState {
   side: 'left' | 'right';
@@ -230,8 +293,20 @@ const TAIL_PAT_WINDUP_GAP_MS = 260;
 // drawTail() blends between a near swan-neck arch and a far hip sweep over ~173px of tip travel; blending it
 // per keystroke flips the whole tail silhouette, so the blend factor is smoothed instead.
 const TAIL_CROSS_BLEND_RATE = 9;
+// Hind-leg key press (same feel as the 2.5D workshop cat): the foot stays on the key at least HIND_PRESS_MS
+// after key-down; progress approaches its target exponentially (rates in 1/s) and the foot path is smootherstepped.
+const HIND_PRESS_MS = 280;
+const HIND_EXTEND_RATE = 16;
+const HIND_RETRACT_RATE = 12;
+// The same-side front paw rises beside the face while the hind leg is out: its centre sits this far outside
+// the cheek edge (≥ paw radius + wave amplitude, so the waving paw never covers the face).
+const HIND_PAW_RAISE_GAP = 22;
+const HIND_PAW_WAVE = { amp: 7, hz: 3 };
+// Hind-key highlight in the key picker (teal, distinct from every breed's tail accent).
+const HIND_PICK_TOP = '#2fdcb4';
+const HIND_PICK_SIDE = '#0f957a';
 
-export class KuroCatEngine {
+export class TapWhiskerEngine {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private rafId: number | null = null;
@@ -246,6 +321,9 @@ export class KuroCatEngine {
   private gameActive = false;
   private kbCacheCanvas: HTMLCanvasElement | null = null;
   private kbCacheKey = '';
+  /** Keyboard and mouse colors (keyboardTheme.ts); `kbPaletteKey` names them for the keyboard cache. */
+  private kbPalette: KeyboardPalette2D = DEFAULT_KEYBOARD_PALETTE_2D;
+  private kbPaletteKey = 'default';
   private lastActionAt = 0;
   private lastAmbientAt = 0;
   private lastTime = 0;
@@ -258,15 +336,17 @@ export class KuroCatEngine {
   public customSkin: ResolvedSkin | null = null;
   public keyboardLayout: KeyboardLayoutId = '65';
   public keyboardOrientation: KeyboardOrientation = 'cat';
-  public tailKeyMode: TailKeyMode = 'smart';
-  private tailKeyIdSet = new Set<string>(DEFAULT_TAIL_KEY_IDS);
-  private tailPickerActive = false;
-  private tailPickerSelection: ReadonlySet<string> | null = null;
-  private tailPickerHoverId: string | null = null;
+  private limbConfig: LimbKeyConfig = makeLimbKeyConfig(null, null);
+  private keyPickerActive = false;
+  private keyPickerState: KeyPickerState | null = null;
+  private keyPickerHoverId: string | null = null;
+  private hindLegs: Record<LimbSide, HindLegState> = {
+    left: makeHindLegState('left'),
+    right: makeHindLegState('right'),
+  };
   private renderScale = 1.0;
   private chromaKeyBg: string | null = null;
   private embedded = false;
-  private dafeiyu = new DaFeiYuRenderer();
   private catTail = {
     heldVks: new Set<number>(),
     targetX: 320,
@@ -285,17 +365,16 @@ export class KuroCatEngine {
   private privacyClose = 0;
   private privacyTypingAt = -10000;
   private lastMouseNX = 0.5;
-  private lastDt = 1 / 60;
 
   public setPrivacyMode(active: boolean): void {
     this.wakeAction();
     this.privacyMode = active;
-    this.dafeiyu.onPrivacyModeChanged(active);
     if (active) {
       this.heldKeys.clear();
       this.catTail.heldVks.clear();
       this.catTailHeldAt.clear();
       this.catTail.active = false;
+      this.releaseHindLegs(false);
       this.bubbles.length = 0;
       for (const anim of this.keyAnims.values()) {
         anim.pressed = false;
@@ -307,9 +386,6 @@ export class KuroCatEngine {
   public onPrivacyTyping(): void {
     this.privacyTypingAt = performance.now();
     this.wakeAction(this.privacyTypingAt);
-    if (this.catBreed === 'dafeiyu') {
-      this.dafeiyu.onPrivacyTyping();
-    }
   }
 
   public setRenderScale(scale: number): void {
@@ -329,33 +405,38 @@ export class KuroCatEngine {
     return { w: this.logicalW, h: this.logicalH };
   }
 
-  public setTailKeyConfig(mode: TailKeyMode, keyIds: readonly string[]): void {
-    const valid: TailKeyMode =
-      mode === 'custom' || mode === 'edge' || mode === 'off' ? mode : 'smart';
-    this.tailKeyMode = valid;
-    this.tailKeyIdSet = new Set(
-      (Array.isArray(keyIds) ? keyIds : []).map((id) => String(id).trim().toLowerCase()).filter(Boolean),
-    );
-    if (this.tailKeyMode === 'off') {
-      this.catTail.active = false;
-      this.catTail.heldVks.clear();
-      this.catTailHeldAt.clear();
+  /** Which limb presses each key (see `routeKey`); keys already held stay with the limb that pressed them. */
+  public setLimbKeyConfig(config: LimbKeyConfig): void {
+    this.limbConfig = {
+      tailKeyIds: new Set(config.tailKeyIds),
+      hindKeyIds: new Set(config.hindKeyIds),
+    };
+    this.wakeAction();
+  }
+
+  /**
+   * Key-picker overlay on the 2D keyboard: tail keys in the tail accent, hind-leg keys in teal,
+   * keys of `state.target` emphasised. Without `state` the current limb config is shown, tail as target.
+   */
+  public setKeyPickerActive(active: boolean, state?: KeyPickerState): void {
+    this.keyPickerActive = Boolean(active);
+    this.keyPickerState =
+      this.keyPickerActive && state
+        ? {
+            target: state.target === 'hind' ? 'hind' : 'tail',
+            tailKeyIds: state.tailKeyIds,
+            hindKeyIds: state.hindKeyIds,
+          }
+        : null;
+    if (!this.keyPickerActive) {
+      this.keyPickerHoverId = null;
     }
     this.wakeAction();
   }
 
-  public setTailPickerActive(active: boolean, selection?: ReadonlySet<string>): void {
-    this.tailPickerActive = Boolean(active);
-    this.tailPickerSelection = this.tailPickerActive ? selection ?? null : null;
-    if (!this.tailPickerActive) {
-      this.tailPickerHoverId = null;
-    }
-    this.wakeAction();
-  }
-
-  public setTailPickerHover(specId: string | null): void {
-    if (this.tailPickerHoverId !== specId) {
-      this.tailPickerHoverId = specId;
+  public setKeyPickerHover(specId: string | null): void {
+    if (this.keyPickerHoverId !== specId) {
+      this.keyPickerHoverId = specId;
       this.wakeAction();
     }
   }
@@ -384,10 +465,6 @@ export class KuroCatEngine {
       anim.lastHitAt = now;
     }
     const targetPt = this.getTailTargetPoint(spec);
-    if (this.catBreed === 'dafeiyu') {
-      this.dafeiyu.triggerTailPreview(targetPt, this.buildDaFeiYuLayout());
-      return;
-    }
     if (!this.catTail.active && this.catTail.reach < 0.08) {
       const hipRight = this.spinePoint(0.84, 0);
       this.catTail.tipX = hipRight.x + 126;
@@ -590,10 +667,8 @@ export class KuroCatEngine {
 
   private computePeekTransform2D(): { tx: number; ty: number; rot: number; pivotX: number; pivotY: number } {
     const p = Math.max(0, Math.min(1, this.peekAmount));
-    const isDafeiyu = this.catBreed === 'dafeiyu';
-    const headY = this.catTopY + 0.24 * this.catHeight;
-    const pivotX = isDafeiyu ? (this.keyboardLayout === '108' ? 268 : 192) : this.catCenterX;
-    const pivotY = isDafeiyu ? 176 : headY;
+    const pivotX = this.catCenterX;
+    const pivotY = this.catTopY + 0.24 * this.catHeight;
     if (p <= 0.001) {
       return { tx: 0, ty: 0, rot: 0, pivotX, pivotY };
     }
@@ -605,8 +680,8 @@ export class KuroCatEngine {
     const bottomEdge = (this.canvas.height - offsetY) / s;
     const midY = (topEdge + bottomEdge) * 0.5;
     const extraPop = this.peekHover * 14;
-    const edgeInset = isDafeiyu ? 64 : 44;
-    const tiltRad = isDafeiyu ? 1.18 : 1.28;
+    const edgeInset = 44;
+    const tiltRad = 1.28;
 
     let goalTx = 0;
     let goalTy = 0;
@@ -662,16 +737,6 @@ export class KuroCatEngine {
     body: { x: number; y: number; rx: number; ry: number };
     tailPts: Vec2[];
   } {
-    if (this.catBreed === 'dafeiyu') {
-      const pivotX = this.keyboardLayout === '108' ? 268 : 192;
-      return {
-        nose: { x: pivotX, y: 204, rx: 18, ry: 15 },
-        chin: { x: pivotX, y: 232, rx: 32, ry: 18 },
-        head: { x: pivotX, y: 176, rx: 94, ry: 104 },
-        body: { x: pivotX, y: 288, rx: 74, ry: 60 },
-        tailPts: [],
-      };
-    }
     const breath = Math.sin(this.breathPhase) * (1.0 + this.sleepAmount * 0.65);
     const headPt = this.spinePoint(0.24, breath);
     const wShift = this.faceTurnX * 0.72;
@@ -695,18 +760,6 @@ export class KuroCatEngine {
   }
 
   public hitTestCatZoneLogical(lx: number, ly: number): CatHitZone {
-    if (this.catBreed === 'dafeiyu') {
-      if (this.peekAmount > 0.35) {
-        const pivotX = this.keyboardLayout === '108' ? 268 : 192;
-        const pivotY = 176;
-        const dx = (lx - pivotX) / 94;
-        const dy = (ly - pivotY) / 104;
-        if (dx * dx + dy * dy <= 1.0) {
-          return 'head';
-        }
-      }
-      return null;
-    }
     const z = this.getCatHitZonesLogical();
     const inEllipse = (c: { x: number; y: number; rx: number; ry: number }) => {
       const dx = (lx - c.x) / c.rx;
@@ -757,7 +810,75 @@ export class KuroCatEngine {
     return zone;
   }
 
-  public setDragging(dragging: boolean, velX = 0): void {
+  /** Keycap colors (top, side) the key picker marks tail keys with: the breed accent. */
+  private tailPickColors(): { top: string; side: string } {
+    if (this.catBreed === 'ragdoll') return { top: '#7ac7ff', side: '#4690d8' };
+    return { top: '#c8f538', side: '#8cb014' };
+  }
+
+  /** Keycap top colors of the key picker's two lists, for matching controls outside the canvas. */
+  public getKeyPickerColors(): { tail: string; hind: string } {
+    return { tail: this.tailPickColors().top, hind: HIND_PICK_TOP };
+  }
+
+  /** Colors the keyboard and mouse with `theme`; `null` draws the cat's own keyboard. */
+  public setKeyboardTheme(theme: KeyboardThemeColors | null, themeKey: string): void {
+    const key = theme ? themeKey : 'default';
+    if (key === this.kbPaletteKey) return;
+    this.kbPalette = theme ? keyboardPalette2D(theme) : DEFAULT_KEYBOARD_PALETTE_2D;
+    this.kbPaletteKey = key;
+    this.kbCacheKey = '';
+  }
+
+  /** Cat handover (see catHandover.ts): how far the cat is lifted (logical units) and its opacity. */
+  private handoverLift = 0;
+  private handoverAlpha = 1;
+  private handoverLayer: HTMLCanvasElement | null = null;
+
+  /**
+   * Lifts the cat by `liftFraction` of the logical height and draws it at `alpha`; the keyboard and
+   * mouse stay in place. `(0, 1)` draws normally.
+   */
+  public setHandoverLift(liftFraction: number, alpha: number): void {
+    this.handoverLift = Math.max(0, liftFraction) * LOGICAL_H;
+    this.handoverAlpha = Math.max(0, Math.min(1, alpha));
+    if (this.handoverLift <= 0 && this.handoverAlpha >= 1 && this.handoverLayer) {
+      this.handoverLayer.width = 0;
+      this.handoverLayer.height = 0;
+      this.handoverLayer = null;
+    }
+  }
+
+  /** During a handover the cat layers draw onto a side canvas with the main context's transform. */
+  private beginHandoverLayer(ctx: CanvasRenderingContext2D): CanvasRenderingContext2D | null {
+    if (this.handoverLift <= 0 && this.handoverAlpha >= 1) return null;
+    if (!this.handoverLayer) this.handoverLayer = document.createElement('canvas');
+    const layer = this.handoverLayer;
+    if (layer.width !== this.canvas.width || layer.height !== this.canvas.height) {
+      layer.width = this.canvas.width;
+      layer.height = this.canvas.height;
+    }
+    const lctx = layer.getContext('2d');
+    if (!lctx) return null;
+    lctx.setTransform(1, 0, 0, 1, 0, 0);
+    lctx.clearRect(0, 0, layer.width, layer.height);
+    lctx.setTransform(ctx.getTransform());
+    return lctx;
+  }
+
+  private endHandoverLayer(ctx: CanvasRenderingContext2D): void {
+    const layer = this.handoverLayer;
+    if (!layer) return;
+    const liftPx = this.handoverLift * ctx.getTransform().d;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = this.handoverAlpha;
+    ctx.drawImage(layer, 0, -liftPx);
+    ctx.restore();
+  }
+
+  /** `land = false` puts the cat down without the landing squash, dust and sound (cat handover). */
+  public setDragging(dragging: boolean, velX = 0, land = true): void {
     const now = performance.now();
     const wasActive = this.isDragging || now < this.scruffDemoUntil;
     this.isDragging = Boolean(dragging);
@@ -778,7 +899,7 @@ export class KuroCatEngine {
     } else {
       this.scruffDemoUntil = -10000;
       this.scruffDragVelX = 0;
-      if (wasActive && this.scruffAmount > 0.22) {
+      if (land && wasActive && this.scruffAmount > 0.22) {
         this.onScruffLand(now);
       }
       this.wakeAction(now);
@@ -839,63 +960,7 @@ export class KuroCatEngine {
     return { mood, activeIdle: this.idleAct?.kind ?? null, peekEdge: this.peekEdge };
   }
 
-  private shouldUseTailForKey(
-    spec: KeySpec,
-    targetPoint: Vec2,
-    activelyMousing: boolean,
-    prevAnyKeyAt: number,
-    now: number,
-  ): boolean {
-    if (this.tailKeyMode === 'off') return false;
-    if (this.tailKeyMode === 'custom') {
-      return this.tailKeyIdSet.has(spec.id);
-    }
-    if (this.tailKeyMode === 'edge') {
-      if (EDGE_PROTECTED_WASD_IDS.has(spec.id)) return false;
-      const edgeThresholdX =
-        this.keyboardLayout === '108'
-          ? this.kbCenterX + this.kbWidth * 0.22
-          : this.kbCenterX + this.kbWidth * 0.34;
-      return targetPoint.x >= edgeThresholdX;
-    }
-
-    // 'smart' (第三只手 · 智能忙碌时出尾):
-    // 1) Both hands occupied -> tail leaps in as a real third hand for any extra key!
-    let leftHeld = 0;
-    let rightHeld = 0;
-    let rightBusy = false;
-    if (this.catBreed === 'dafeiyu') {
-      const busy = this.dafeiyu.getHandBusyState(now);
-      leftHeld = busy.leftHeld;
-      rightHeld = busy.rightHeld;
-      rightBusy = busy.rightBusy;
-    } else {
-      for (const h of this.heldKeys.values()) {
-        if (h.side === 'left') leftHeld += 1;
-        else rightHeld += 1;
-      }
-      rightBusy =
-        rightHeld > 0 || (this.rightPaw.mode === 'poke' && now - this.rightPaw.lastActiveAt < 135);
-    }
-
-    const thirdHandBusy =
-      (activelyMousing && rightBusy) ||
-      (leftHeld > 0 && rightHeld > 0) ||
-      leftHeld + rightHeld >= 2;
-    if (thirdHandBusy) return true;
-
-    // 2) Satisfying punctuation flourish: tail slaps Enter / Numpad Enter right after typing a burst!
-    if (
-      (spec.id === 'enter' || spec.id === 'np_ent') &&
-      (this.typingEnergy > 0.24 || (now - prevAnyKeyAt < 450 && this.recentKeyTimes.length >= 2))
-    ) {
-      return true;
-    }
-    return false;
-  }
-
   private syncLayoutPositions(): void {
-    const isBigFish = this.catBreed === 'dafeiyu';
     if (this.keyboardLayout === '108') {
       this.logicalW = 540;
       this.logicalH = 456;
@@ -907,34 +972,27 @@ export class KuroCatEngine {
       this.kbWidth = 398;
       this.kbHeight = 96;
       this.kbTiltRad = (2.4 * Math.PI) / 180;
-      this.mouseBaseX = isBigFish ? 54 : 46;
-      this.mouseBaseY = isBigFish ? 332 : 342;
+      this.mouseBaseX = 46;
+      this.mouseBaseY = 342;
     } else {
       this.logicalW = 420;
       this.logicalH = 440;
       this.catCenterX = 196;
       this.catTopY = 82;
       this.catBaseY = 308;
-      this.kbCenterX = isBigFish ? 234 : 214;
+      this.kbCenterX = 214;
       this.kbCenterY = 353;
       this.kbWidth = 266;
       this.kbHeight = 74;
       this.kbTiltRad = (3.4 * Math.PI) / 180;
-      this.mouseBaseX = isBigFish ? 72 : 54;
-      this.mouseBaseY = isBigFish ? 322 : 334;
+      this.mouseBaseX = 54;
+      this.mouseBaseY = 334;
     }
     this.peekTransform = this.computePeekTransform2D();
   }
 
   public setCatAppearance(breedId: string, skin?: CatSkinConfig | null): void {
-    if (breedId !== 'dafeiyu' && this.catBreed === 'dafeiyu') {
-      this.dafeiyu.releaseSprites();
-    }
-    if (breedId === 'dafeiyu') {
-      this.catBreed = 'dafeiyu';
-      this.customSkin = null;
-      catAudio.setPurrIntensity(0);
-    } else if ((breedId === 'black' || breedId === 'ragdoll') && (!skin || skin.builtin)) {
+    if ((breedId === 'black' || breedId === 'ragdoll') && (!skin || skin.builtin)) {
       this.catBreed = breedId;
       this.customSkin = null;
     } else if (skin) {
@@ -972,62 +1030,13 @@ export class KuroCatEngine {
       this.heldKeys.clear();
       this.catTail.heldVks.clear();
       this.catTailHeldAt.clear();
+      this.releaseHindLegs(true);
       this.leftPaw.pos = { x: this.catCenterX - 18, y: this.catBaseY };
       this.leftPaw.target = { x: this.catCenterX - 18, y: this.catBaseY };
       this.rightPaw.pos = { x: this.catCenterX + 18, y: this.catBaseY };
       this.rightPaw.target = { x: this.catCenterX + 18, y: this.catBaseY };
     }
     this.wakeAction();
-  }
-
-  private buildDaFeiYuLayout(): DaFeiYuLayout {
-    const mx = this.mouseBaseX + this.mouseOffsetX;
-    const my = this.mouseBaseY + this.mouseOffsetY;
-    // Mouse always stays cat-facing (#92) even when keyboard faces the viewer
-    const localBtnX = this.mouseLeftDown ? -6.5 : this.mouseRightDown ? 6.5 : 0;
-    const localBtnY = -10.5;
-    const ang = this.kbTiltRad + Math.PI;
-    const c = Math.cos(ang);
-    const s = Math.sin(ang);
-    let cursorPt: { x: number; y: number } | null = null;
-    if (this.hasPointerPosition) {
-      const rawX = this.cursorRelX * this.logicalW;
-      const rawY = this.cursorRelY * this.logicalH;
-      if (!this.embedded && this.peekAmount > 0.01) {
-        const { tx, ty, rot, pivotX, pivotY } = this.peekTransform;
-        const dx = rawX - (pivotX + tx);
-        const dy = rawY - (pivotY + ty);
-        const cos = Math.cos(-rot);
-        const sin = Math.sin(-rot);
-        cursorPt = {
-          x: pivotX + dx * cos - dy * sin,
-          y: pivotY + dx * sin + dy * cos,
-        };
-      } else {
-        cursorPt = { x: rawX, y: rawY };
-      }
-    }
-    return {
-      logicalW: this.logicalW,
-      kbCenterX: this.kbCenterX,
-      kbCenterY: this.kbCenterY,
-      kbWidth: this.kbWidth,
-      kbHeight: this.kbHeight,
-      kbTiltRad: this.kbTiltRad,
-      mouseBtnX: mx + localBtnX * c - localBtnY * s,
-      mouseBtnY: my + localBtnX * s + localBtnY * c,
-      cursor: cursorPt,
-      mouseNX: this.lastMouseNX,
-      mouseLeft: this.mouseLeftDown,
-      mouseRight: this.mouseRightDown,
-      mouseActiveAt: this.lastMouseMoveAt,
-      mouseClickAt: this.lastMouseClickAt,
-      petEnergy: this.petEnergy,
-      privacyMode: this.privacyMode,
-      privacyTypingAt: this.privacyTypingAt,
-      is108: this.keyboardLayout === '108',
-      peekAmount: Math.max(0, Math.min(1, this.peekAmount)),
-    };
   }
 
   // Dynamic logical proportions (65% compact = 420x440; 108-key full-size = 540x456)
@@ -1331,7 +1340,6 @@ export class KuroCatEngine {
   }
 
   public releaseCachedResources(): void {
-    this.dafeiyu.releaseSprites();
     if (this.kbCacheCanvas) {
       this.kbCacheCanvas.width = 0;
       this.kbCacheCanvas.height = 0;
@@ -1357,6 +1365,7 @@ export class KuroCatEngine {
       this.heldKeys.size > 0 ||
       this.catTail.heldVks.size > 0 ||
       this.catTail.reach > 0.02 ||
+      this.isHindLegBusy(now) ||
       this.mouseLeftDown ||
       this.mouseRightDown ||
       this.mouseMiddleDown ||
@@ -1395,7 +1404,6 @@ export class KuroCatEngine {
       Math.abs(this.dozeNod) > 0.02 ||
       (this.peekHover > 0.01 && this.peekHover < 0.99) ||
       Math.abs(this.peekHoverSpring.v) > 0.02 ||
-      (this.catBreed === 'dafeiyu' && this.peekAmount > 0.01 && this.peekAmount < 0.99) ||
       this.isBlinking ||
       Math.abs(this.eyeXSpring.v) > 0.02 ||
       Math.abs(this.eyeYSpring.v) > 0.02 ||
@@ -1567,7 +1575,7 @@ export class KuroCatEngine {
   }
 
   private pokeAnnoy(amount: number, now: number): void {
-    if (this.catBreed === 'dafeiyu' || this.privacyMode) return;
+    if (this.privacyMode) return;
     this.annoy = Math.max(0, Math.min(1, this.annoy + amount));
     this.lastPokeAt = now;
   }
@@ -1598,7 +1606,6 @@ export class KuroCatEngine {
     if (
       mode === 'abrupt' &&
       recentlyWoken &&
-      this.catBreed !== 'dafeiyu' &&
       !this.privacyMode &&
       this.petEnergy < 0.15 &&
       !this.isCross
@@ -1616,7 +1623,7 @@ export class KuroCatEngine {
   }
 
   private recordPointerSpeed(nx: number, ny: number, now: number): void {
-    if (this.catBreed === 'dafeiyu' || this.privacyMode) return;
+    if (this.privacyMode) return;
     const gapMs = now - this.lastPointerSampleAt;
     if (
       this.lastPointerSampleX !== null &&
@@ -1765,7 +1772,7 @@ export class KuroCatEngine {
 
   /** Interactive demo trigger: nose boop -> adorable cross-eyed stare + tiny kitten sneeze! */
   public triggerBoopDemo(): void {
-    if (this.catBreed === 'dafeiyu' || this.privacyMode) return;
+    if (this.privacyMode) return;
     const now = performance.now();
     this.wakeCat(now, 'gentle');
     this.wakeAt = -10000;
@@ -1786,7 +1793,7 @@ export class KuroCatEngine {
 
   /** Interactive demo trigger: blissful chin scratch with lifted chin, hearts & warm deeper purr! */
   public triggerChinScratchDemo(durationMs = 2800): void {
-    if (this.catBreed === 'dafeiyu' || this.privacyMode) return;
+    if (this.privacyMode) return;
     const now = performance.now();
     this.wakeCat(now, 'gentle');
     this.wakeAt = -10000;
@@ -1801,7 +1808,7 @@ export class KuroCatEngine {
 
   /** Interactive demo trigger: poke tail -> instant recoil tuck + suspicious side-eye (3x within 6s = grumpy!) */
   public triggerTailPokeDemo(): void {
-    if (this.catBreed === 'dafeiyu' || this.privacyMode) return;
+    if (this.privacyMode) return;
     const now = performance.now();
     this.wakeCat(now, 'gentle');
     this.wakeAt = -10000;
@@ -1897,6 +1904,134 @@ export class KuroCatEngine {
     };
   }
 
+  // ---- Hind-leg key presses ----
+
+  private isHindLegBusy(now: number): boolean {
+    for (const leg of [this.hindLegs.left, this.hindLegs.right]) {
+      if (leg.held.size > 0 || leg.progress > 0 || now < leg.pressUntil) return true;
+    }
+    return false;
+  }
+
+  /** Drops every key held by the hind legs; `snap` also puts both legs back on their seated paws at once. */
+  private releaseHindLegs(snap: boolean): void {
+    for (const leg of [this.hindLegs.left, this.hindLegs.right]) {
+      leg.held.clear();
+      leg.pressUntil = -10000;
+      if (snap) {
+        leg.progress = 0;
+        leg.goal = null;
+        leg.goalLive = null;
+        leg.squash = 0;
+      }
+    }
+  }
+
+  /** Eased raise (0..1) of the front paw on `side` while the hind leg on that side is out. */
+  private hindRaiseAmount(side: LimbSide): number {
+    const p = this.hindLegs[side].progress;
+    return p > 0 ? smootherstep(p * 1.2) : 0;
+  }
+
+  /** Seated hind paw centre (same spot and scruff dangle as the paws drawn in drawCatBody). */
+  private getHindRestFoot(side: LimbSide, breath: number): Vec2 {
+    const basePt = this.spinePoint(1.0, breath);
+    const scruff = Math.min(1, this.scruffAmount);
+    const sway = scruff * this.scruffSwing * 14;
+    const drop = scruff * 12.0;
+    return side === 'left'
+      ? { x: basePt.x - 42 + sway, y: basePt.y - 3 + drop }
+      : { x: basePt.x + 32 + sway, y: basePt.y - 1 + drop };
+  }
+
+  /**
+   * Front-paw target while the same-side hind leg is out: from the curled rest up to cheek/eye height,
+   * just outside the face on that side, waving gently; `ease` blends rest → raised.
+   */
+  private getHindRaisedPawTarget(paw: PawState, ease: number): Vec2 {
+    const sign = paw.side === 'left' ? -1 : 1;
+    const rest = this.getLiveCurledPawPos(paw, 0);
+    const head = this.spinePoint(0.24, 0);
+    const skin = this.customSkin;
+    const cheekHalfW = skin
+      ? 60 * skin.contour.headWidth * (1 + skin.contour.jawSquareness * 0.11)
+      : 60;
+    const ox = sign * (cheekHalfW + HIND_PAW_RAISE_GAP);
+    // Eye/cheek height beside the face, matching the 2.5D cat.
+    const oy = 22;
+    const cos = Math.cos(this.headTilt);
+    const sin = Math.sin(this.headTilt);
+    const raisedX = head.x + ox * cos - oy * sin;
+    const raisedY = head.y + ox * sin + oy * cos;
+    const wave = Math.sin(this.elapsed * Math.PI * 2 * HIND_PAW_WAVE.hz) * HIND_PAW_WAVE.amp * ease;
+    return {
+      x: rest.x + (raisedX - rest.x) * ease + wave,
+      y: rest.y + (raisedY - rest.y) * ease,
+    };
+  }
+
+  /**
+   * Hind-leg press: the leg on the side of the cat's centre where the key is drawn reaches the key;
+   * it stays at least HIND_PRESS_MS and retracts after key-up (updateHindLegs).
+   */
+  private pressWithHindLeg(vk: number, spec: KeySpec, now: number, activelyMousing: boolean, keyBias: number): void {
+    const keyPt = this.getKeyWorldCenter(spec);
+    const side = sideOfCenter(keyPt.x, this.catCenterX);
+    const leg = this.hindLegs[side];
+    const goal = this.clampToKeyboardSurface(keyPt);
+    leg.held.set(vk, { specId: spec.id, goal, pressedAt: now, at: now });
+    leg.goal = goal;
+    leg.pressUntil = now + HIND_PRESS_MS;
+    leg.squash = 0.85;
+
+    const sideSign = side === 'left' ? -1 : 1;
+    this.strikeRockVel += sideSign * (1.1 + this.typingEnergy * 0.8);
+    this.headTiltSpring.kick(sideSign * 0.3);
+    if (!activelyMousing) {
+      this.typingSwayVel +=
+        (keyBias * 1.15 + Math.cos(this.typingGroovePhase) * 0.75) * (0.85 + this.typingEnergy * 0.35);
+    }
+
+    if (this.showKeyBubbles) {
+      const label = formatBubbleForVk(vk, spec);
+      if (label) {
+        this.spawnBubble(label, spec.id === 'space', keyPt.x, now);
+      }
+    }
+  }
+
+  /** Advances both hind legs; they stay seated in privacy mode, while peeking or scruffed. */
+  private updateHindLegs(dt: number, now: number): void {
+    const blocked =
+      this.privacyMode ||
+      this.peekAmount > 0.22 ||
+      this.scruffAmount > 0.14;
+    for (const leg of [this.hindLegs.left, this.hindLegs.right]) {
+      let latest: HindLegHold | null = null;
+      for (const hold of leg.held.values()) {
+        if (!latest || hold.pressedAt >= latest.pressedAt) latest = hold;
+      }
+      if (latest) leg.goal = latest.goal;
+
+      const target = !blocked && leg.goal && (latest || now < leg.pressUntil) ? 1 : 0;
+      const rate = target > leg.progress ? HIND_EXTEND_RATE : HIND_RETRACT_RATE;
+      leg.progress += (target - leg.progress) * (1 - Math.exp(-rate * dt));
+      if (target === 0 && leg.progress < 0.01) leg.progress = 0;
+
+      if (leg.goal) {
+        if (!leg.goalLive || leg.progress < 0.05) {
+          leg.goalLive = { x: leg.goal.x, y: leg.goal.y };
+        } else {
+          // A second key on the same leg slides the foot over instead of teleporting it.
+          const k = 1 - Math.exp(-24 * dt);
+          leg.goalLive.x += (leg.goal.x - leg.goalLive.x) * k;
+          leg.goalLive.y += (leg.goal.y - leg.goalLive.y) * k;
+        }
+      }
+      leg.squash = Math.max(0, leg.squash - dt * 7.5);
+    }
+  }
+
   // ---- Input event handlers ----
 
   public onKeyDown(vk: number, repeat: boolean): void {
@@ -1923,10 +2058,11 @@ export class KuroCatEngine {
       if (this.catTail.heldVks.has(vk)) {
         this.catTailHeldAt.set(vk, now);
       }
+      const hindHold = this.hindLegs.left.held.get(vk) ?? this.hindLegs.right.held.get(vk);
+      if (hindHold) hindHold.at = now;
       return;
     }
 
-    const prevAnyKeyAt = this.lastAnyKeyAt;
     this.lastAnyKeyAt = now;
     this.recentKeyTimes.push(now);
     if (this.recentKeyTimes.length > 26) this.recentKeyTimes.shift();
@@ -1948,27 +2084,8 @@ export class KuroCatEngine {
     const activelyMousing =
       this.mouseLeftDown || this.mouseRightDown || now - this.lastMouseMoveAt < 320;
     const rawKeyPt = this.getKeyWorldCenter(spec);
-    const useTail = this.shouldUseTailForKey(spec, rawKeyPt, activelyMousing, prevAnyKeyAt, now);
+    const limb = routeKey(spec.id, this.limbConfig);
 
-    if (this.catBreed === 'dafeiyu') {
-      const dafeiyuLayout = this.buildDaFeiYuLayout();
-      const dafeiyuMouseBusy =
-        dafeiyuLayout.mouseLeft ||
-        dafeiyuLayout.mouseRight ||
-        now - dafeiyuLayout.mouseActiveAt < 900;
-      const dafeiyuUseTail =
-        useTail ||
-        this.shouldUseTailForKey(spec, rawKeyPt, dafeiyuMouseBusy, prevAnyKeyAt, now);
-      const pt = dafeiyuUseTail ? this.getTailTargetPoint(spec) : rawKeyPt;
-      this.dafeiyu.onKeyDown(vk, pt, dafeiyuLayout, repeat, dafeiyuUseTail);
-      if (this.showKeyBubbles) {
-        const label = formatBubbleForVk(vk, spec);
-        if (label) {
-          this.spawnBubble(label, spec.id === 'space', pt.x, now);
-        }
-      }
-      return;
-    }
 
     if (Math.random() < 0.16) {
       if (Math.random() < 0.5) this.earTwitchLeft = 1;
@@ -1984,10 +2101,15 @@ export class KuroCatEngine {
     this.lastKeyBias = keyBias;
     this.typingGroovePhase += 1.22;
 
+    if (limb === 'hind') {
+      this.pressWithHindLeg(vk, spec, now, activelyMousing, keyBias);
+      return;
+    }
+
     let targetPoint = rawKeyPt;
     let chosen: PawState;
 
-    if (useTail) {
+    if (limb === 'tail') {
       const clampedTailPt = this.getTailTargetPoint(spec);
       if (!this.catTail.active && this.catTail.reach < 0.08) {
         const hipRight = this.spinePoint(0.84, 0);
@@ -2111,7 +2233,6 @@ export class KuroCatEngine {
   }
 
   public onKeyUp(vk: number): void {
-    this.dafeiyu.onKeyUp(vk);
     this.heldKeys.delete(vk);
     if (this.catTail.heldVks.has(vk)) {
       this.catTail.heldVks.delete(vk);
@@ -2120,6 +2241,9 @@ export class KuroCatEngine {
         this.catTail.releaseAt = performance.now();
       }
     }
+    // The hind leg retracts once its minimum hold has also run out (updateHindLegs).
+    this.hindLegs.left.held.delete(vk);
+    this.hindLegs.right.held.delete(vk);
     if (this.privacyMode) return;
     const spec = resolveKeyByVk(vk, this.keyboardLayout);
     if (!spec) return;
@@ -2129,6 +2253,11 @@ export class KuroCatEngine {
       if (h.specId === spec.id) {
         stillHeldSameSpec = true;
         break;
+      }
+    }
+    for (const leg of [this.hindLegs.left, this.hindLegs.right]) {
+      for (const h of leg.held.values()) {
+        if (h.specId === spec.id) stillHeldSameSpec = true;
       }
     }
     if (!stillHeldSameSpec) {
@@ -2164,8 +2293,8 @@ export class KuroCatEngine {
     if (!this.embedded) {
       this.recordPointerSpeed(nx, ny, now);
     }
-    this.mouseTargetOffsetX = (nx - 0.5) * (this.catBreed === 'dafeiyu' ? 14 : 20);
-    this.mouseTargetOffsetY = (ny - 0.5) * (this.catBreed === 'dafeiyu' ? 11 : 18);
+    this.mouseTargetOffsetX = (nx - 0.5) * 20;
+    this.mouseTargetOffsetY = (ny - 0.5) * 18;
     this.lastMouseMoveAt = now;
 
     this.leftPaw.mode = 'mouse';
@@ -2175,18 +2304,14 @@ export class KuroCatEngine {
   private getMouseButtonColors(): { left: string; right: string; middle: string } {
     const primary = this.customSkin
       ? this.customSkin.accentColor
-      : this.catBreed === 'dafeiyu'
-        ? '#5cc8ff'
-        : this.catBreed === 'ragdoll'
-          ? '#7ac7ff'
-          : '#d4f044';
+      : this.catBreed === 'ragdoll'
+        ? '#7ac7ff'
+        : '#d4f044';
     const scroll = this.customSkin
       ? this.customSkin.accentSideColor
-      : this.catBreed === 'dafeiyu'
-        ? '#2563eb'
-        : this.catBreed === 'ragdoll'
-          ? '#4690d8'
-          : '#92ba12';
+      : this.catBreed === 'ragdoll'
+        ? '#4690d8'
+        : '#92ba12';
 
     // Pick a high-contrast complementary color for RMB so Left vs Right click are unmistakable on every skin
     const isWarmAccent = /^#(f[a-f0-9][89a-c]|ff[789a-c]|e[89a-f][789a])/i.test(primary);
@@ -2241,8 +2366,6 @@ export class KuroCatEngine {
 
     this.lastMouseMoveAt = now;
     this.lastMouseClickAt = now;
-    this.dafeiyu.resetLeftHandForMouse();
-    this.dafeiyu.onMouseAction(now);
     this.leftPaw.mode = 'mouse';
     this.leftPaw.impactSquash = 0.72;
     this.leftPaw.lastActiveAt = now;
@@ -2268,8 +2391,6 @@ export class KuroCatEngine {
     this.mouseScrollFlash = 1;
     this.lastMouseMoveAt = now;
     this.lastMouseClickAt = now;
-    this.dafeiyu.resetLeftHandForMouse();
-    this.dafeiyu.onMouseAction(now);
     this.leftPaw.mode = 'mouse';
     this.leftPaw.lastActiveAt = now;
   }
@@ -2286,46 +2407,11 @@ export class KuroCatEngine {
     this.petStrokeCount = 0;
   }
 
-  private isCursorNearDafeiyuPeekHead(relX: number, relY: number): boolean {
-    if (this.catBreed !== 'dafeiyu' || this.peekAmount <= 0.35) return false;
-    const { tx, ty, rot, pivotX, pivotY } = this.peekTransform;
-    if (this.embedded) {
-      // Embedded callers pass inverse-peekTransform logical coords via clientToLogical()
-      const lx = relX * this.logicalW;
-      const ly = relY * this.logicalH;
-      if (this.hitTestCatZoneLogical(lx, ly) !== 'head') return false;
-      const { offsetX, offsetY, uniformScale } = this.getViewportTransform();
-      const s = Math.max(0.001, uniformScale);
-      const leftEdge = -offsetX / s;
-      const rightEdge = (this.canvas.width - offsetX) / s;
-      const topEdge = -offsetY / s;
-      const bottomEdge = (this.canvas.height - offsetY) / s;
-      const dx = lx - pivotX;
-      const dy = ly - pivotY;
-      const cos = Math.cos(rot);
-      const sin = Math.sin(rot);
-      const vx = pivotX + tx + dx * cos - dy * sin;
-      const vy = pivotY + ty + dx * sin + dy * cos;
-      return vx >= leftEdge && vx <= rightEdge && vy >= topEdge && vy <= bottomEdge;
-    }
-    if (relX < 0 || relX > 1 || relY < 0 || relY > 1) return false;
-    const rawX = relX * this.logicalW;
-    const rawY = relY * this.logicalH;
-    const dx = rawX - (pivotX + tx);
-    const dy = rawY - (pivotY + ty);
-    const cos = Math.cos(-rot);
-    const sin = Math.sin(-rot);
-    const lx = pivotX + dx * cos - dy * sin;
-    const ly = pivotY + dx * sin + dy * cos;
-    return this.hitTestCatZoneLogical(lx, ly) === 'head';
-  }
-
   public onWindowCursor(relX: number, relY: number, overCat: boolean, input: 'pointer' | 'touch' = 'pointer'): void {
     const now = performance.now();
     const cursorDelta = Math.hypot(relX - this.cursorRelX, relY - this.cursorRelY);
     const hasPointerPosition = input === 'pointer';
-    const effectiveOverCat =
-      overCat || (hasPointerPosition && this.isCursorNearDafeiyuPeekHead(relX, relY));
+    const effectiveOverCat = overCat;
     if (
       relX !== this.cursorRelX ||
       relY !== this.cursorRelY ||
@@ -2581,6 +2667,15 @@ export class KuroCatEngine {
         }
       }
     }
+    for (const leg of [this.hindLegs.left, this.hindLegs.right]) {
+      for (const [vk, hold] of leg.held) {
+        if (now - hold.at > KEY_HOLD_STALE_MS) {
+          leg.held.delete(vk);
+          const anim = this.keyAnims.get(hold.specId);
+          if (anim) anim.pressed = false;
+        }
+      }
+    }
 
     if (this.petStrokeCount > 0 && now - this.lastPetMoveAt > 2200) {
       this.resetPetStrokes();
@@ -2610,13 +2705,14 @@ export class KuroCatEngine {
     const isTypingRecently =
       now - this.lastAnyKeyAt < 650 ||
       this.heldKeys.size > 0 ||
-      this.catTail.heldVks.size > 0;
-    const isCatMode = this.catBreed !== 'dafeiyu';
+      this.catTail.heldVks.size > 0 ||
+      this.hindLegs.left.held.size > 0 ||
+      this.hindLegs.right.held.size > 0;
 
     // 1) Alive cat emotional states: sleep (loaf + Zzz), curious (laser-pointer eyes), annoy -> cross (airplane ears + tail desk-thump),
     //    rich idle vignettes (doze, yawn, stretch, groom, knead), scruffed drag, boop, chin scratch & tail poke!
     const previewWanted = !this.privacyMode && this.peekPreviewEdge !== 'none';
-    const scruffWanted = isCatMode && !this.privacyMode && !previewWanted && (this.isDragging || now < this.scruffDemoUntil);
+    const scruffWanted = !this.privacyMode && !previewWanted && (this.isDragging || now < this.scruffDemoUntil);
     const peekWanted = !this.privacyMode && (previewWanted || (this.peekEdge !== 'none' && !scruffWanted));
     const peekGoal = previewWanted ? 0.90 : peekWanted ? 1.0 : 0.0;
     this.peekAmount = Math.max(0, Math.min(1.06, this.peekSpring.step(peekGoal, dt)));
@@ -2640,7 +2736,7 @@ export class KuroCatEngine {
     this.scruffDragVelX *= Math.exp(-5.5 * dt);
 
     // Nose Boop cross-eyed recoil + tiny kitten sneeze puff
-    const boopActive = isCatMode && !this.privacyMode && !scruffWanted && now < this.boopUntil;
+    const boopActive = !this.privacyMode && !scruffWanted && now < this.boopUntil;
     const boopElapsed = boopActive ? (now - this.boopStartAt) / 1000 : -1;
     const targetBoop = boopActive ? 1 : 0;
     this.boopAmount += (targetBoop - this.boopAmount) * (1 - Math.exp(-(boopActive ? 18 : 8) * dt));
@@ -2676,7 +2772,7 @@ export class KuroCatEngine {
       0,
       this.chinScratchEnergy - dt * (this.cursorOverCat ? 0.20 : 0.95),
     );
-    const chinActive = isCatMode && !this.privacyMode && !this.isCross && !scruffWanted && this.chinScratchEnergy > 0.22;
+    const chinActive = !this.privacyMode && !this.isCross && !scruffWanted && this.chinScratchEnergy > 0.22;
     this.chinAmount += ((chinActive ? 1 : 0) - this.chinAmount) * (1 - Math.exp(-10 * dt));
     if (this.chinAmount < 0.004 && !chinActive) this.chinAmount = 0;
     if (chinActive && this.chinAmount > 0.42 && now >= this.nextHeartAt) {
@@ -2697,7 +2793,7 @@ export class KuroCatEngine {
 
     // Tail poke recoil + suspicious side glance
     this.tailRecoil = Math.max(0, Math.min(1.2, this.tailRecoilSpring.step(0, dt)));
-    const tailGlanceNow = isCatMode && !this.privacyMode && !this.isCross && !scruffWanted && now < this.tailGlanceUntil;
+    const tailGlanceNow = !this.privacyMode && !this.isCross && !scruffWanted && now < this.tailGlanceUntil;
     this.tailGlanceAmount += ((tailGlanceNow ? 1 : 0) - this.tailGlanceAmount) * (1 - Math.exp(-12 * dt));
     if (this.tailGlanceAmount < 0.004 && !tailGlanceNow) this.tailGlanceAmount = 0;
 
@@ -2710,13 +2806,13 @@ export class KuroCatEngine {
       chinActive ||
       this.petEnergy >= 0.15 ||
       (this.idleAct !== null && ['doze', 'yawn', 'stretch', 'groom', 'knead'].includes(this.idleAct.kind));
-    if (isCatMode && !this.privacyMode && !this.asleep && !blockingSleep && idleMs > sleepAfterMs) {
+    if (!this.privacyMode && !this.asleep && !blockingSleep && idleMs > sleepAfterMs) {
       this.asleep = true;
       this.isCross = false;
       this.idleAct = null;
       this.nextZAt = now + 900;
     }
-    const wantSleep = isCatMode && this.asleep && !this.privacyMode && !scruffWanted ? 1 : 0;
+    const wantSleep = this.asleep && !this.privacyMode && !scruffWanted ? 1 : 0;
     this.sleepAmount += (wantSleep - this.sleepAmount) * (1 - Math.exp(-(wantSleep ? 1.5 : 6.5) * dt));
     if (this.sleepAmount < 0.002 && !wantSleep) this.sleepAmount = 0;
 
@@ -2734,7 +2830,6 @@ export class KuroCatEngine {
     const pointerSpeed =
       this.pointerSamples.reduce((acc, s) => acc + s.dist, 0) / 0.22;
     const canTriggerCurious =
-      isCatMode &&
       !this.asleep &&
       !this.privacyMode &&
       !this.isCross &&
@@ -2746,12 +2841,12 @@ export class KuroCatEngine {
       this.curiousUntil = Math.max(this.curiousUntil, now + 2200);
     }
     const curiousNow =
-      isCatMode && !this.asleep && !this.privacyMode && !this.isCross && !scruffWanted && !boopActive && now < this.curiousUntil;
+      !this.asleep && !this.privacyMode && !this.isCross && !scruffWanted && !boopActive && now < this.curiousUntil;
     this.curiousAmount = Math.max(0, Math.min(1.2, this.curiousSpring.step(curiousNow ? 1 : 0, dt)));
     const curiousClamped = Math.min(1, this.curiousAmount);
 
     // Annoyance accumulates from sustained furious typing (>8.5 CPS) or key mashing (in onKeyDown), cools down after 2.2s quiet
-    if (isCatMode && !this.privacyMode && !this.asleep && !scruffWanted) {
+    if (!this.privacyMode && !this.asleep && !scruffWanted) {
       const cps = this.recentKeyTimes.length / 0.95;
       if (cps > 8.5) {
         this.pokeAnnoy((cps - 8.5) * 0.055 * dt, now);
@@ -2790,7 +2885,6 @@ export class KuroCatEngine {
       this.idleAct = null;
     }
     if (
-      isCatMode &&
       !this.idleAct &&
       !this.asleep &&
       !this.privacyMode &&
@@ -3047,12 +3141,11 @@ export class KuroCatEngine {
     this.headTilt = this.headTiltSpring.step(desiredHeadTilt, dt) + wakeShake + this.boopShake;
 
     this.petEnergy = Math.max(0, this.petEnergy - dt * (this.cursorOverCat ? 0.22 : 1.15));
-    this.lastDt = dt;
     const wantSquint = (this.petEnergy > 0.3 || this.chinAmount > 0.25 || this.kneadAmount > 0.3) && !this.isCross && !scruffWanted ? 1 : 0;
     this.squintAmount += (wantSquint - this.squintAmount) * (1 - Math.exp(-12 * dt));
     const wantPrivacy = this.privacyMode ? 1 : 0;
     this.privacyClose += (wantPrivacy - this.privacyClose) * (1 - Math.exp(-14 * dt));
-    if (this.catBreed !== 'dafeiyu' && !this.privacyMode && !scruffWanted) {
+    if (!this.privacyMode && !scruffWanted) {
       if (this.chinAmount > 0.25) {
         catAudio.setPurrIntensity(this.chinAmount, 'chin');
       } else if (this.petEnergy > 0.3 && this.squintAmount > 0.25) {
@@ -3067,8 +3160,8 @@ export class KuroCatEngine {
     }
 
     // Dynamic ear spring (5.2Hz, damping 0.36): perks up when curious/excited, flattens into airplane ears when cross, droops gently when scruffed or yawning!
-    const earTarget = isCatMode
-      ? 0.12 * this.typingEnergy * (1 - this.crossAmount) +
+    const earTarget =
+      0.12 * this.typingEnergy * (1 - this.crossAmount) +
         0.16 * curiousClamped +
         0.14 * peekClamped * (0.4 + 0.6 * this.peekHover) -
         0.18 * this.squintAmount -
@@ -3076,93 +3169,93 @@ export class KuroCatEngine {
         0.22 * scruffClamped -
         0.26 * this.yawnAmount -
         0.22 * this.stretchAmount -
-        0.12 * this.sleepAmount
-      : 0;
+        0.12 * this.sleepAmount;
     this.earPerkSpring.step(earTarget, dt);
 
-    if (this.catBreed === 'dafeiyu') {
-      this.dafeiyu.update(dt, now, this.buildDaFeiYuLayout());
-    } else {
-      // Update plush cat tail key-patting physics for keys near the tail
-      if (this.privacyMode || this.asleep) {
-        this.catTail.active = false;
-        this.catTail.heldVks.clear();
-      }
-      const tailAge = Math.max(0, now - this.catTail.tapAt);
-      const sinceLastPat = now - this.catTail.patAt;
-      const tailPressing =
-        this.catTail.active && (this.catTail.heldVks.size > 0 || sinceLastPat < 155);
-      const sinceTailRelease =
-        this.catTail.heldVks.size > 0
-          ? 0
-          : Math.max(0, now - Math.max(this.catTail.patAt + 155, this.catTail.releaseAt));
-      if (this.catTail.active && !tailPressing && sinceTailRelease > 460) {
-        this.catTail.active = false;
-      }
-
-      const targetReach = this.catTail.active ? 1 : 0;
-      const reachRate = this.catTail.active ? 28 : 9.5;
-      this.catTail.reach += (targetReach - this.catTail.reach) * (1 - Math.exp(-reachRate * dt));
-      if (this.catTail.reach < 0.002 && !this.catTail.active) this.catTail.reach = 0;
-
-      let targetHover = 0;
-      if (this.catTail.active) {
-        if (tailAge < 75) {
-          targetHover = Math.sin((tailAge / 75) * Math.PI) * 24;
-        } else if (tailPressing) {
-          targetHover = 0;
-        } else {
-          targetHover = 13 + Math.sin(now * 0.012) * 2.2;
-        }
-      }
-      const hoverRate = tailAge < 75 ? 45 : tailPressing ? 52 : 16;
-      this.catTail.hover += (targetHover - this.catTail.hover) * (1 - Math.exp(-hoverRate * dt));
-
-      const tipFollow = 1 - Math.exp(-34 * dt);
-      this.catTail.tipX += (this.catTail.targetX - this.catTail.tipX) * tipFollow;
-      this.catTail.tipY += (this.catTail.targetY - this.catTail.tipY) * tipFollow;
-      this.catTail.impactSquash = Math.max(0, this.catTail.impactSquash - dt * 6.5);
-
-      // Smooth the near/far bezier blend used by drawTail() so hand-alternating typing sweeps the tail
-      // silhouette around the hip instead of flickering between two shapes on every keystroke.
-      const tailStartX = this.spinePoint(0.84, 0).x + 56;
-      const tipRel = tailStartX - 10 - this.catTail.tipX;
-      const targetCrossLeft = Math.max(0, Math.min(1, tipRel / (this.kbWidth * 0.65)));
-      this.tailCrossLeft +=
-        (targetCrossLeft - this.tailCrossLeft) * (1 - Math.exp(-TAIL_CROSS_BLEND_RATE * dt));
-
-      // Rhythmic 3-beat grumpy tail desk-thump when cross (lift slowly -> slam hard -> bounce keyboard & dust puffs!)
-      let targetThumpLift = 0;
-      let targetThumpLash = 0;
-      if (this.crossAmount > 0.08 && this.catTail.reach < 0.25) {
-        const prevPhase = this.thumpPhase;
-        this.thumpPhase += dt * 2.55;
-        const beat = Math.floor(this.thumpPhase);
-        const u = this.thumpPhase - beat;
-        const restingBeat = beat % 4 === 3;
-        if (!restingBeat) {
-          targetThumpLift =
-            u < 0.58
-              ? smoothstep(0, 0.58, u)
-              : u < 0.72
-                ? 1 - ((u - 0.58) / 0.14) ** 2
-                : 0;
-        }
-        targetThumpLash = Math.sin(this.thumpPhase * Math.PI * 0.5);
-        const slamAt = beat + 0.72;
-        if (!restingBeat && this.isCross && prevPhase < slamAt && this.thumpPhase >= slamAt) {
-          this.onTailDeskSlam(now);
-        }
-      }
-      this.thumpLift += (targetThumpLift - this.thumpLift) * (1 - Math.exp(-38 * dt));
-      this.thumpLash += (targetThumpLash - this.thumpLash) * (1 - Math.exp(-18 * dt));
+    if (this.privacyMode || this.asleep) {
+      this.releaseHindLegs(false);
     }
+    this.updateHindLegs(dt, now);
+
+    // Update plush cat tail key-patting physics for keys near the tail
+    if (this.privacyMode || this.asleep) {
+      this.catTail.active = false;
+      this.catTail.heldVks.clear();
+    }
+    const tailAge = Math.max(0, now - this.catTail.tapAt);
+    const sinceLastPat = now - this.catTail.patAt;
+    const tailPressing =
+      this.catTail.active && (this.catTail.heldVks.size > 0 || sinceLastPat < 155);
+    const sinceTailRelease =
+      this.catTail.heldVks.size > 0
+        ? 0
+        : Math.max(0, now - Math.max(this.catTail.patAt + 155, this.catTail.releaseAt));
+    if (this.catTail.active && !tailPressing && sinceTailRelease > 460) {
+      this.catTail.active = false;
+    }
+
+    const targetReach = this.catTail.active ? 1 : 0;
+    const reachRate = this.catTail.active ? 28 : 9.5;
+    this.catTail.reach += (targetReach - this.catTail.reach) * (1 - Math.exp(-reachRate * dt));
+    if (this.catTail.reach < 0.002 && !this.catTail.active) this.catTail.reach = 0;
+
+    let targetHover = 0;
+    if (this.catTail.active) {
+      if (tailAge < 75) {
+        targetHover = Math.sin((tailAge / 75) * Math.PI) * 24;
+      } else if (tailPressing) {
+        targetHover = 0;
+      } else {
+        targetHover = 13 + Math.sin(now * 0.012) * 2.2;
+      }
+    }
+    const hoverRate = tailAge < 75 ? 45 : tailPressing ? 52 : 16;
+    this.catTail.hover += (targetHover - this.catTail.hover) * (1 - Math.exp(-hoverRate * dt));
+
+    const tipFollow = 1 - Math.exp(-34 * dt);
+    this.catTail.tipX += (this.catTail.targetX - this.catTail.tipX) * tipFollow;
+    this.catTail.tipY += (this.catTail.targetY - this.catTail.tipY) * tipFollow;
+    this.catTail.impactSquash = Math.max(0, this.catTail.impactSquash - dt * 6.5);
+
+    // Smooth the near/far bezier blend used by drawTail() so hand-alternating typing sweeps the tail
+    // silhouette around the hip instead of flickering between two shapes on every keystroke.
+    const tailStartX = this.spinePoint(0.84, 0).x + 56;
+    const tipRel = tailStartX - 10 - this.catTail.tipX;
+    const targetCrossLeft = Math.max(0, Math.min(1, tipRel / (this.kbWidth * 0.65)));
+    this.tailCrossLeft +=
+      (targetCrossLeft - this.tailCrossLeft) * (1 - Math.exp(-TAIL_CROSS_BLEND_RATE * dt));
+
+    // Rhythmic 3-beat grumpy tail desk-thump when cross (lift slowly -> slam hard -> bounce keyboard & dust puffs!)
+    let targetThumpLift = 0;
+    let targetThumpLash = 0;
+    if (this.crossAmount > 0.08 && this.catTail.reach < 0.25) {
+      const prevPhase = this.thumpPhase;
+      this.thumpPhase += dt * 2.55;
+      const beat = Math.floor(this.thumpPhase);
+      const u = this.thumpPhase - beat;
+      const restingBeat = beat % 4 === 3;
+      if (!restingBeat) {
+        targetThumpLift =
+          u < 0.58
+            ? smoothstep(0, 0.58, u)
+            : u < 0.72
+              ? 1 - ((u - 0.58) / 0.14) ** 2
+              : 0;
+      }
+      targetThumpLash = Math.sin(this.thumpPhase * Math.PI * 0.5);
+      const slamAt = beat + 0.72;
+      if (!restingBeat && this.isCross && prevPhase < slamAt && this.thumpPhase >= slamAt) {
+        this.onTailDeskSlam(now);
+      }
+    }
+    this.thumpLift += (targetThumpLift - this.thumpLift) * (1 - Math.exp(-38 * dt));
+    this.thumpLash += (targetThumpLash - this.thumpLash) * (1 - Math.exp(-18 * dt));
 
     this.deskHopY = this.deskHopSpring.step(0, dt);
     this.headsetSpring.step(this.headphonesOn ? 1 : 0, dt);
 
     // Floating sleepy comic "Z" particles when asleep
-    if (isCatMode && this.sleepAmount > 0.68 && now >= this.nextZAt) {
+    if (this.sleepAmount > 0.68 && now >= this.nextZAt) {
       this.nextZAt = now + 1350;
       const headPt = this.spinePoint(0.18, 0);
       this.fxParticles.push({
@@ -3304,8 +3397,11 @@ export class KuroCatEngine {
     const sideSign = paw.side === 'left' ? -1 : 1;
     const act = this.idleAct;
     const actU = act ? Math.max(0, Math.min(1, (now - act.t0) / act.dur)) : 0;
+    const hindRaise = this.hindRaiseAmount(paw.side);
 
-    // Special posture overrides: scruffed dangle > edge-peek grip > groom face-wash > keyboard stretch > biscuit knead
+    // Special posture overrides: scruffed dangle > edge-peek grip > raised beside the face (same-side hind leg out)
+    // > groom face-wash > keyboard stretch > biscuit knead. The raise wins over keys and the mouse on that side,
+    // as on the 2.5D cat; those keys still light up.
     if (this.scruffAmount > 0.14 && !this.privacyMode) {
       paw.mode = 'scruff';
       const chestSp = this.spinePoint(0.72, 0);
@@ -3321,6 +3417,14 @@ export class KuroCatEngine {
       const baseSp = this.spinePoint(1.0, 0);
       paw.target = { x: baseSp.x + sideSign * 19, y: baseSp.y };
       paw.idleWeight = 1;
+    } else if (hindRaise > 0.04) {
+      if ((paw.mode === 'idle' || paw.mode === 'curled') && paw.idleWeight + paw.curlWeight > 0.9) {
+        const startPt = this.getLiveCurledPawPos(paw, 0);
+        paw.pos = { x: startPt.x, y: startPt.y };
+        paw.vel = { x: 0, y: 0 };
+      }
+      paw.mode = 'raise';
+      paw.target = this.getHindRaisedPawTarget(paw, hindRaise);
     } else if (
       act &&
       act.kind === 'groom' &&
@@ -3378,6 +3482,8 @@ export class KuroCatEngine {
       if (press > 0.72) {
         paw.impactSquash = Math.max(paw.impactSquash, press * 0.55);
       }
+    } else if (paw.mode === 'raise') {
+      paw.mode = heldKey ? 'poke' : now - this.lastAnyKeyAt < 650 ? 'curled' : 'idle';
     } else if (
       paw.mode === 'scruff' ||
       paw.mode === 'peek' ||
@@ -3409,7 +3515,8 @@ export class KuroCatEngine {
       paw.mode !== 'peek' &&
       paw.mode !== 'groom' &&
       paw.mode !== 'stretch' &&
-      paw.mode !== 'knead'
+      paw.mode !== 'knead' &&
+      paw.mode !== 'raise'
     ) {
       if (heldKey) {
         // Keep paw pressed down onto the held keycap until keyUp (Fixes #3)
@@ -3456,7 +3563,9 @@ export class KuroCatEngine {
           ? 32
           : paw.mode === 'groom' || paw.mode === 'knead' || paw.mode === 'scruff'
             ? 24
-            : 22;
+            : paw.mode === 'raise'
+              ? 16
+              : 22;
     const follow = 1 - Math.exp(-followRate * dt);
     paw.pos.x += (paw.target.x - paw.pos.x) * follow;
     paw.pos.y += (paw.target.y - paw.pos.y) * follow;
@@ -3501,72 +3610,6 @@ export class KuroCatEngine {
     const breath = Math.sin(this.breathPhase) * (1.0 + this.sleepAmount * 0.65);
     const purrShift = this.squintAmount > 0.4 ? Math.sin(this.elapsed * 22) * 0.45 * this.squintAmount : 0;
 
-    if (this.catBreed === 'dafeiyu') {
-      const now = performance.now();
-      const layout = this.buildDaFeiYuLayout();
-      const peekP = Math.max(0, Math.min(1, this.peekAmount));
-
-      // Layer 1: BigFish sprite & Live2D eyes (rotated out cleanly from the screen border while peeking)
-      ctx.save();
-      if (peekP > 0.004) {
-        const { tx, ty, rot, pivotX, pivotY } = this.peekTransform;
-        ctx.translate(pivotX + tx, pivotY + ty);
-        ctx.rotate(rot);
-        ctx.translate(-pivotX, -pivotY);
-      }
-      this.dafeiyu.renderBody(ctx, now, layout, peekP);
-      ctx.restore();
-
-      // Layer 2: Mini mouse & mechanical keyboard (slide & fade cleanly away in Edge Peek Mode)
-      if (peekP < 0.78) {
-        ctx.save();
-        if (peekP > 0.01) {
-          ctx.globalAlpha = Math.max(0, 1 - peekP * 1.35);
-          ctx.translate(0, peekP * 54);
-        }
-        this.drawMiniMouse(ctx);
-        this.drawKeyboard(ctx);
-        ctx.restore();
-      }
-
-      // Layer 3: Keyboard arms & whale slap fade smoothly out as she hides on the screen edge
-      if (peekP < 0.35) {
-        ctx.save();
-        if (peekP > 0.004) {
-          const { tx, ty, rot, pivotX, pivotY } = this.peekTransform;
-          ctx.translate(pivotX + tx, pivotY + ty);
-          ctx.rotate(rot);
-          ctx.translate(-pivotX, -pivotY);
-        }
-        if (peekP > 0.01) {
-          ctx.globalAlpha = Math.max(0, 1 - peekP * 3.0);
-        }
-        this.dafeiyu.renderForeground(ctx, this.lastDt, now, layout);
-        ctx.restore();
-      }
-
-      // Layer 4: Screen-border-aligned chibi sailor hands wrapping flush around the vertical left/right edge
-      if (peekP > 0.22) {
-        const s = Math.max(0.001, uniformScale);
-        const leftEdge = -offsetX / s;
-        const rightEdge = (cw - offsetX) / s;
-        const topEdge = -offsetY / s;
-        const bottomEdge = (ch - offsetY) / s;
-        const midY = (topEdge + bottomEdge) * 0.5;
-        const isLeft = this.peekVisualEdge === 'left';
-        const edgeX = isLeft ? leftEdge : rightEdge;
-        this.dafeiyu.renderEdgePeekHands(ctx, edgeX, midY, isLeft, peekP, now);
-      }
-
-      // Layer 5: Keycap bubbles & mouse click badges (hidden while peeking)
-      if (this.showKeyBubbles && !this.privacyMode && peekP < 0.4) {
-        this.drawKeyBubbles(ctx);
-        this.drawMouseBadges(ctx);
-      }
-      ctx.restore();
-      return;
-    }
-
     // Layer 1: Mini mouse & mechanical keyboard (slide & fade cleanly away in Edge Peek Mode!)
     const peekP = Math.max(0, Math.min(1, this.peekAmount));
     if (peekP < 0.78) {
@@ -3580,33 +3623,48 @@ export class KuroCatEngine {
       ctx.restore();
     }
 
+    // Cat layers. During a cat handover they go to a side layer that is lifted and faded as a whole,
+    // so the keyboard and mouse stay in place.
+    const handoverCtx = this.beginHandoverLayer(ctx);
+    const catCtx = handoverCtx ?? ctx;
+
     // Apply Edge-Peek transform to cat + paws + FX so ONLY the cat head & gripping paws peek cleanly from the screen border!
-    ctx.save();
+    catCtx.save();
     if (peekP > 0.004) {
       const { tx, ty, rot, pivotX, pivotY } = this.peekTransform;
-      ctx.translate(pivotX + tx, pivotY + ty);
-      ctx.rotate(rot);
-      ctx.translate(-pivotX, -pivotY);
+      catCtx.translate(pivotX + tx, pivotY + ty);
+      catCtx.rotate(rot);
+      catCtx.translate(-pivotX, -pivotY);
     }
 
     // Layer 2: Plush cat tail (tucks away cleanly when peeking from edge!)
     if (peekP < 0.55) {
-      ctx.save();
-      if (peekP > 0.02) ctx.globalAlpha = Math.max(0, 1 - peekP * 1.9);
-      this.drawTail(ctx);
-      ctx.restore();
+      catCtx.save();
+      if (peekP > 0.02) catCtx.globalAlpha = Math.max(0, 1 - peekP * 1.9);
+      this.drawTail(catCtx);
+      catCtx.restore();
     }
 
     // Layer 3: Exact measured spine-deformable cat silhouette (ears, cheeks, neck, pear belly, grounded hind feet, eyes & tiny whiskers)
-    this.drawCatBody(ctx, breath, purrShift);
+    this.drawCatBody(catCtx, breath, purrShift);
+
+    // Layer 3.5: Hind legs reaching for hind-leg keys (in front of the body, behind the front paws)
+    if (peekP < 0.55) {
+      catCtx.save();
+      if (peekP > 0.02) catCtx.globalAlpha = Math.max(0, 1 - peekP * 1.9);
+      this.drawHindLeg(catCtx, this.hindLegs.left, breath, this.hindLegFrontAlpha('left'));
+      this.drawHindLeg(catCtx, this.hindLegs.right, breath, this.hindLegFrontAlpha('right'));
+      catCtx.restore();
+    }
 
     // Layer 4: True-scale velvety cat paws (tapered idle legs / edge-gripping peek paws / poking / grooming!)
-    this.drawPaw(ctx, this.leftPaw, breath);
-    this.drawPaw(ctx, this.rightPaw, breath);
+    this.drawPaw(catCtx, this.leftPaw, breath);
+    this.drawPaw(catCtx, this.rightPaw, breath);
 
     // Layer 4.5: Alive cat comic FX (anger 💢 mark, tail-slam starburst & dust puffs, sleepy Zzz, chin hearts, groom sparkles)
-    this.drawCatAliveFx(ctx, performance.now(), breath);
-    ctx.restore();
+    this.drawCatAliveFx(catCtx, performance.now(), breath);
+    catCtx.restore();
+    if (handoverCtx) this.endHandoverLayer(ctx);
 
     // Layer 4.8: Screen-edge-aligned 2D gripping paws hugging flush around the vertical left/right screen border!
     if (peekP > 0.22) {
@@ -4204,10 +4262,17 @@ export class KuroCatEngine {
     const scruffFootRot = Math.min(1, this.scruffAmount) * this.scruffSwing * 0.24;
     const scruffFootScaleX = 1 - Math.min(1, this.scruffAmount) * 0.14;
     const scruffFootScaleY = 1 + Math.min(1, this.scruffAmount) * 0.24;
-    for (const [fx, fy, rx, ry] of [
-      [basePt.x - 42 + scruffFootSway, basePt.y - 3 + scruffFootDrop, 14.5 * scruffFootScaleX, 11.5 * scruffFootScaleY],
-      [basePt.x + 32 + scruffFootSway, basePt.y - 1 + scruffFootDrop, 15.0 * scruffFootScaleX, 11.5 * scruffFootScaleY],
-    ]) {
+    // A hind leg reaching for a key replaces its seated paw: this copy of the leg sits behind the body and
+    // render() fades in a copy in front of it (drawHindLeg / hindLegFrontAlpha).
+    const seatedFeet: Array<[LimbSide, number, number, number, number]> = [
+      ['left', basePt.x - 42 + scruffFootSway, basePt.y - 3 + scruffFootDrop, 14.5 * scruffFootScaleX, 11.5 * scruffFootScaleY],
+      ['right', basePt.x + 32 + scruffFootSway, basePt.y - 1 + scruffFootDrop, 15.0 * scruffFootScaleX, 11.5 * scruffFootScaleY],
+    ];
+    for (const [side, fx, fy, rx, ry] of seatedFeet) {
+      if (this.hindLegs[side].progress > 0) {
+        this.drawHindLeg(ctx, this.hindLegs[side], breath, 1);
+        continue;
+      }
       ctx.beginPath();
       ctx.ellipse(fx, fy, rx, ry, scruffFootRot, 0, Math.PI * 2);
       ctx.fill();
@@ -4656,7 +4721,7 @@ export class KuroCatEngine {
       ctx.fill();
       ctx.stroke();
 
-      // Reactive KuroCat-lime / electric-cyan gaming LED ring!
+      // Reactive TapWhisker-lime / electric-cyan gaming LED ring!
       ctx.save();
       ctx.shadowColor = led.glow;
       ctx.shadowBlur = 0; /* perf: no per-frame blur */
@@ -5005,6 +5070,7 @@ export class KuroCatEngine {
     const rPress = this.mouseRightPress;
     const mPress = Math.max(this.mouseMiddlePress, this.mouseScrollFlash);
     const colors = this.getMouseButtonColors();
+    const pal = this.kbPalette;
 
     ctx.save();
     ctx.translate(mx, my);
@@ -5017,7 +5083,7 @@ export class KuroCatEngine {
       ctx.shadowBlur = 0; /* perf: no per-frame blur */
       ctx.shadowOffsetY = 3.5;
     }
-    ctx.fillStyle = '#c8cac4';
+    ctx.fillStyle = pal.mouseRim;
     ctx.beginPath();
     ctx.ellipse(0, 1.8, rx, ry, 0, 0, Math.PI * 2);
     ctx.fill();
@@ -5025,8 +5091,8 @@ export class KuroCatEngine {
 
     // Main mouse palm shell (rear/palm at TOP closest to cat; split L/R buttons at BOTTOM pointing away from cat)
     const palmGrad = ctx.createLinearGradient(0, -ry, 0, 2);
-    palmGrad.addColorStop(0.0, '#ecece7');
-    palmGrad.addColorStop(1.0, '#f4f4f0');
+    palmGrad.addColorStop(0.0, pal.mousePalmTop);
+    palmGrad.addColorStop(1.0, pal.mousePalmBottom);
     ctx.fillStyle = palmGrad;
     ctx.beginPath();
     ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
@@ -5051,7 +5117,7 @@ export class KuroCatEngine {
     ctx.lineTo(rx + 2, ry + 2);
     ctx.lineTo(0, ry + 2);
     ctx.closePath();
-    ctx.fillStyle = lPress > 0.08 ? colors.left : '#fafaf7';
+    ctx.fillStyle = lPress > 0.08 ? colors.left : pal.mouseButton;
     ctx.fill();
     if (lPress > 0.08) {
       ctx.fillStyle = `rgba(18, 22, 28, ${(0.18 * lPress).toFixed(3)})`;
@@ -5066,7 +5132,7 @@ export class KuroCatEngine {
     ctx.lineTo(0, ry + 2);
     ctx.lineTo(-rx - 2, ry + 2);
     ctx.closePath();
-    ctx.fillStyle = rPress > 0.08 ? colors.right : '#fafaf7';
+    ctx.fillStyle = rPress > 0.08 ? colors.right : pal.mouseButton;
     ctx.fill();
     if (rPress > 0.08) {
       ctx.fillStyle = `rgba(18, 22, 28, ${(0.18 * rPress).toFixed(3)})`;
@@ -5075,13 +5141,13 @@ export class KuroCatEngine {
     }
 
     // Crisp horizontal palm-to-button seam & vertical center L/R split line
-    ctx.strokeStyle = 'rgba(42, 45, 52, 0.56)';
+    ctx.strokeStyle = pal.mouseSeam;
     ctx.lineWidth = 1.25;
     ctx.beginPath();
     traceSeam();
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(42, 45, 52, 0.66)';
+    ctx.strokeStyle = pal.mouseSplit;
     ctx.lineWidth = 1.3;
     ctx.beginPath();
     ctx.moveTo(0, 0.6);
@@ -5089,11 +5155,11 @@ export class KuroCatEngine {
     ctx.stroke();
 
     // Recessed scroll wheel housing + interactive wheel (middle click & scroll glow)
-    ctx.fillStyle = '#2d2f36';
+    ctx.fillStyle = pal.wheelHousing;
     this.roundRect(ctx, -2.5, 4.2, 5.0, 9.4, 2.5);
     ctx.fill();
 
-    ctx.fillStyle = mPress > 0.12 ? colors.middle : '#6b6f78';
+    ctx.fillStyle = mPress > 0.12 ? colors.middle : pal.wheel;
     this.roundRect(ctx, -1.7, 5.0 + this.mouseMiddlePress * 0.8, 3.4, 7.6, 1.7);
     ctx.fill();
 
@@ -5116,7 +5182,7 @@ export class KuroCatEngine {
     ctx.restore(); // end mouse clip
 
     // Crisp outer silhouette stroke
-    ctx.strokeStyle = '#2b2d34';
+    ctx.strokeStyle = pal.mouseOutline;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
@@ -5146,15 +5212,17 @@ export class KuroCatEngine {
     const rowH = innerH / layout.totalRows;
     const unitW = innerW / layout.totalUnits;
     const gap = is108 ? 0.85 : 0.9;
+    const pal = this.kbPalette;
 
+    // Key-picker mark: the key's list colours; `emphasized` = the key belongs to the list under edit.
+    type KeyPickMark = { top: string; side: string; emphasized: boolean };
     const drawSingleKey = (
       targetCtx: CanvasRenderingContext2D,
       key: KeySpec,
       press: number,
-      isTailSelected: boolean,
-      isTailHovered: boolean,
-      pickerAccentTop: string,
-      pickerAccentSide: string,
+      mark: KeyPickMark | null,
+      isHovered: boolean,
+      hoverColor: string,
     ) => {
       const rY = key.rowY ?? key.row;
       const rSpan = key.rowSpan ?? 1;
@@ -5173,37 +5241,33 @@ export class KuroCatEngine {
       const y = -innerH / 2 + screenRowTop * rowH + gap * 0.5 + press * 2.0;
       const h = rSpan * rowH - gap - 0.8;
 
-      let topColor = '#f8f8f5';
-      let sideColor = '#d0d2cc';
+      let topColor = pal.keyTop;
+      let sideColor = pal.keySide;
       if (press > 0.14) {
         topColor = this.customSkin
           ? this.customSkin.accentColor
-          : this.catBreed === 'dafeiyu'
-            ? '#5cc8ff'
-            : this.catBreed === 'ragdoll'
-              ? '#7ac7ff'
-              : '#d2f244';
+          : this.catBreed === 'ragdoll'
+            ? '#7ac7ff'
+            : '#d2f244';
         sideColor = this.customSkin
           ? this.customSkin.accentSideColor
-          : this.catBreed === 'dafeiyu'
-            ? '#2563eb'
-            : this.catBreed === 'ragdoll'
-              ? '#4690d8'
-              : '#8cb014';
-      } else if (isTailSelected) {
-        topColor = pickerAccentTop;
-        sideColor = pickerAccentSide;
+          : this.catBreed === 'ragdoll'
+            ? '#4690d8'
+            : '#8cb014';
+      } else if (mark) {
+        topColor = mark.top;
+        sideColor = mark.side;
       } else if (key.accent === 'orange') {
-        topColor = '#f4a524';
-        sideColor = '#c27a10';
+        topColor = pal.accentTop;
+        sideColor = pal.accentSide;
       } else if (key.accent === 'mod') {
-        topColor = '#efefeb';
-        sideColor = '#c7c9c3';
+        topColor = pal.modTop;
+        sideColor = pal.modSide;
       }
 
       // When overdrawing an animated key onto the cached base, paint the inner keybed strip behind it
       if (press > 0.01) {
-        targetCtx.fillStyle = '#d4d6d1';
+        targetCtx.fillStyle = pal.keybed;
         targetCtx.fillRect(x - 0.4, -innerH / 2 + screenRowTop * rowH + gap * 0.5 - 0.4, w + 0.8, h + 3.8);
       }
 
@@ -5215,23 +5279,23 @@ export class KuroCatEngine {
       this.roundRect(targetCtx, x, y, w, h - 0.9, 1.8);
       targetCtx.fill();
 
-      if (isTailHovered) {
+      if (isHovered) {
         targetCtx.save();
-        targetCtx.strokeStyle = isTailSelected ? '#111214' : pickerAccentTop;
+        targetCtx.strokeStyle = mark?.emphasized ? '#111214' : hoverColor;
         targetCtx.lineWidth = 1.65;
         this.roundRect(targetCtx, x - 0.3, y - 0.3, w + 0.6, h - 0.3, 2.0);
         targetCtx.stroke();
         targetCtx.restore();
-      } else if (isTailSelected) {
+      } else if (mark) {
         targetCtx.save();
-        targetCtx.strokeStyle = 'rgba(17, 18, 20, 0.55)';
-        targetCtx.lineWidth = 0.85;
+        targetCtx.strokeStyle = mark.emphasized ? 'rgba(17, 18, 20, 0.55)' : 'rgba(17, 18, 20, 0.18)';
+        targetCtx.lineWidth = mark.emphasized ? 0.85 : 0.6;
         this.roundRect(targetCtx, x + 0.25, y + 0.25, w - 0.5, h - 1.4, 1.6);
         targetCtx.stroke();
         targetCtx.restore();
       }
 
-      const legend = key.id === 'space' ? (isTailSelected ? '␣' : '') : key.id === 'esc' ? 'Esc' : key.label;
+      const legend = key.id === 'space' ? (mark ? '␣' : '') : key.id === 'esc' ? 'Esc' : key.label;
       if (legend) {
         const isWideWord = legend.length >= 3;
         const fontSize = is108
@@ -5251,11 +5315,11 @@ export class KuroCatEngine {
           targetCtx.rotate(Math.PI);
         }
         targetCtx.font = `700 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
-        targetCtx.fillStyle = press > 0.14 || isTailSelected
+        targetCtx.fillStyle = press > 0.14 || mark
           ? '#111214'
           : key.accent === 'orange'
-            ? '#ffffff'
-            : '#2c2f36';
+            ? pal.accentLegend
+            : pal.legend;
         targetCtx.textAlign = 'center';
         targetCtx.textBaseline = 'middle';
         targetCtx.fillText(legend, 0, 0);
@@ -5263,12 +5327,9 @@ export class KuroCatEngine {
       }
     };
 
-    const pickerAccentTop =
-      this.catBreed === 'dafeiyu' ? '#5cc8ff' : this.catBreed === 'ragdoll' ? '#7ac7ff' : '#c8f538';
-    const pickerAccentSide =
-      this.catBreed === 'dafeiyu' ? '#2563eb' : this.catBreed === 'ragdoll' ? '#4690d8' : '#8cb014';
+    const { top: pickerAccentTop, side: pickerAccentSide } = this.tailPickColors();
 
-    if (!this.tailPickerActive) {
+    if (!this.keyPickerActive) {
       // Cache the entire static keyboard (chassis + Gaussian shadowBlur + all 65/108 unpressed keycaps & legends)
       // on an offscreen canvas so each active frame is just 1 drawImage() + 0-3 pressed keys!
       const { uniformScale } = this.getViewportTransform();
@@ -5276,7 +5337,7 @@ export class KuroCatEngine {
       const padMargin = 20;
       const cacheLogW = Math.ceil(botHalfW * 2 + padMargin * 2);
       const cacheLogH = Math.ceil(this.kbHeight + padMargin * 2);
-      const nextKey = `${this.keyboardLayout}|${this.keyboardOrientation}|${this.kbWidth}|${this.kbHeight}|${cacheScale}|${this.chromaKeyBg ? 1 : 0}`;
+      const nextKey = `${this.keyboardLayout}|${this.keyboardOrientation}|${this.kbWidth}|${this.kbHeight}|${cacheScale}|${this.chromaKeyBg ? 1 : 0}|${this.kbPaletteKey}`;
 
       if (!this.kbCacheCanvas || this.kbCacheKey !== nextKey) {
         if (!this.kbCacheCanvas) this.kbCacheCanvas = document.createElement('canvas');
@@ -5295,24 +5356,24 @@ export class KuroCatEngine {
             cg.shadowBlur = 11;
             cg.shadowOffsetY = 5;
           }
-          cg.fillStyle = '#191a1e';
+          cg.fillStyle = pal.chassisShadow;
           this.trapezoidPath(cg, topHalfW, botHalfW, -halfH + 3.5, halfH + 5.5, 6.5);
           cg.fill();
           cg.restore();
 
-          cg.fillStyle = '#24262c';
-          cg.strokeStyle = '#363840';
+          cg.fillStyle = pal.chassis;
+          cg.strokeStyle = pal.chassisEdge;
           cg.lineWidth = 1.1;
           this.trapezoidPath(cg, topHalfW, botHalfW, -halfH, halfH, 6.5);
           cg.fill();
           cg.stroke();
 
-          cg.fillStyle = '#d4d6d1';
+          cg.fillStyle = pal.keybed;
           this.trapezoidPath(cg, topHalfW - 5, botHalfW - 5, -halfH + 4, halfH - 4, 3.5);
           cg.fill();
 
           for (const key of layout.keys) {
-            drawSingleKey(cg, key, 0, false, false, pickerAccentTop, pickerAccentSide);
+            drawSingleKey(cg, key, 0, null, false, pickerAccentTop);
           }
           cg.restore();
           this.kbCacheKey = nextKey;
@@ -5325,41 +5386,72 @@ export class KuroCatEngine {
           const anim = this.keyAnims.get(key.id);
           const press = anim ? anim.pressAmount : 0;
           if (press > 0.01) {
-            drawSingleKey(ctx, key, press, false, false, pickerAccentTop, pickerAccentSide);
+            drawSingleKey(ctx, key, press, null, false, pickerAccentTop);
           }
         }
       }
     } else {
-      // Interactive tail-picker mode: draw live highlights & hover outlines
+      // Interactive key-picker mode: tail keys in the breed accent, hind-leg keys in teal; the list under edit
+      // is drawn at full strength (and outlines the chassis), the other list as a pale tint.
+      const picker = this.keyPickerState ?? {
+        target: 'tail' as const,
+        tailKeyIds: this.limbConfig.tailKeyIds,
+        hindKeyIds: this.limbConfig.hindKeyIds,
+      };
+      const targetAccentTop = picker.target === 'hind' ? HIND_PICK_TOP : pickerAccentTop;
+      const tailMarks = {
+        strong: { top: pickerAccentTop, side: pickerAccentSide, emphasized: true },
+        dim: {
+          top: blendHex(pickerAccentTop, pal.keyTop, 0.55),
+          side: blendHex(pickerAccentSide, pal.keySide, 0.55),
+          emphasized: false,
+        },
+      };
+      const hindMarks = {
+        strong: { top: HIND_PICK_TOP, side: HIND_PICK_SIDE, emphasized: true },
+        dim: {
+          top: blendHex(HIND_PICK_TOP, pal.keyTop, 0.55),
+          side: blendHex(HIND_PICK_SIDE, pal.keySide, 0.55),
+          emphasized: false,
+        },
+      };
+
       ctx.save();
       if (!this.chromaKeyBg) {
         ctx.shadowColor = 'rgba(0, 0, 0, 0.34)';
         ctx.shadowBlur = 0; /* perf: no per-frame blur */
         ctx.shadowOffsetY = 5;
       }
-      ctx.fillStyle = '#191a1e';
+      ctx.fillStyle = pal.chassisShadow;
       this.trapezoidPath(ctx, topHalfW, botHalfW, -halfH + 3.5, halfH + 5.5, 6.5);
       ctx.fill();
       ctx.restore();
 
-      ctx.fillStyle = '#24262c';
-      ctx.strokeStyle = pickerAccentTop;
+      ctx.fillStyle = pal.chassis;
+      ctx.strokeStyle = targetAccentTop;
       ctx.lineWidth = 2.0;
       this.trapezoidPath(ctx, topHalfW, botHalfW, -halfH, halfH, 6.5);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = '#d4d6d1';
+      ctx.fillStyle = pal.keybed;
       this.trapezoidPath(ctx, topHalfW - 5, botHalfW - 5, -halfH + 4, halfH - 4, 3.5);
       ctx.fill();
 
-      const selectedTailKeys = this.tailPickerSelection ?? this.tailKeyIdSet;
       for (const key of layout.keys) {
         const anim = this.keyAnims.get(key.id);
         const press = anim ? anim.pressAmount : 0;
-        const isTailSelected = selectedTailKeys.has(key.id);
-        const isTailHovered = this.tailPickerHoverId === key.id;
-        drawSingleKey(ctx, key, press, isTailSelected, isTailHovered, pickerAccentTop, pickerAccentSide);
+        // A key in both lists belongs to the hind leg, as in routeKey().
+        const mark = picker.hindKeyIds.has(key.id)
+          ? picker.target === 'hind'
+            ? hindMarks.strong
+            : hindMarks.dim
+          : picker.tailKeyIds.has(key.id)
+            ? picker.target === 'tail'
+              ? tailMarks.strong
+              : tailMarks.dim
+            : null;
+        drawSingleKey(ctx, key, press, mark, this.keyPickerHoverId === key.id, targetAccentTop);
       }
     }
 
@@ -5377,11 +5469,217 @@ export class KuroCatEngine {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const dots = performance.now() - this.privacyTypingAt < 350 ? ' • • •' : '';
-      const label = this.catBreed === 'dafeiyu' ? '🔒 非礼勿视 · 已隐藏按键' : '🔒 密码输入中 · 已隐藏按键';
+      const label = '🔒 密码输入中 · 已隐藏按键';
       ctx.fillText(label + dots, 0, 0);
       ctx.restore();
     }
 
+    ctx.restore();
+  }
+
+  /**
+   * Opacity of a hind leg's copy in front of the body. The copy drawn behind the body (in place of the seated
+   * paw) is always opaque, so this only fades the thigh over the body in and out; outside the body both copies
+   * coincide.
+   */
+  private hindLegFrontAlpha(side: LimbSide): number {
+    const u = Math.max(0, Math.min(1, (this.hindLegs[side].progress - 0.05) / 0.25));
+    return u * u * (3 - 2 * u);
+  }
+
+  /**
+   * Hind leg reaching from the hip to its key: a tapered thigh→ankle limb bowed outward at the knee, ending in
+   * the seated hind paw (same size, scruff dangle and outline). Its root grows out of that paw, so at
+   * progress ≈ 0 the leg is exactly the seated paw.
+   */
+  private drawHindLeg(ctx: CanvasRenderingContext2D, leg: HindLegState, breath: number, alpha: number): void {
+    if (leg.progress <= 0 || alpha <= 0.01) return;
+    const sign = leg.side === 'left' ? -1 : 1;
+    const skin = this.customSkin;
+    const isRagdoll = !skin && this.catBreed === 'ragdoll';
+
+    const rest = this.getHindRestFoot(leg.side, breath);
+    const goal = leg.goalLive ?? rest;
+    const reach = smootherstep(leg.progress);
+    const foot = { x: rest.x + (goal.x - rest.x) * reach, y: rest.y + (goal.y - rest.y) * reach };
+    const hipSp = this.spinePoint(0.86, breath);
+    const hipFull = { x: hipSp.x + sign * 44 * (skin ? skin.contour.bodyChubbiness : 1), y: hipSp.y };
+    const rootIn = smootherstep(leg.progress * 2.2);
+    const hip = {
+      x: rest.x + (hipFull.x - rest.x) * rootIn,
+      y: rest.y - 6 + (hipFull.y - (rest.y - 6)) * rootIn,
+    };
+
+    const legLen = Math.hypot(foot.x - hip.x, foot.y - hip.y);
+    const bow = Math.min(11, legLen * 0.15);
+    const knee = { x: (hip.x + foot.x) * 0.5 + sign * bow, y: (hip.y + foot.y) * 0.5 - bow * 0.7 };
+    // The thigh widens with the root, so a barely-moved leg stays inside its paw.
+    const rAnkle = 10.5;
+    const rThigh = rAnkle + (16 - rAnkle) * rootIn;
+    const steps = 12;
+    const leftEdge: Vec2[] = [];
+    const rightEdge: Vec2[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const mt = 1 - t;
+      const px = mt * mt * hip.x + 2 * mt * t * knee.x + t * t * foot.x;
+      const py = mt * mt * hip.y + 2 * mt * t * knee.y + t * t * foot.y;
+      let tx = 2 * mt * (knee.x - hip.x) + 2 * t * (foot.x - knee.x);
+      let ty = 2 * mt * (knee.y - hip.y) + 2 * t * (foot.y - knee.y);
+      const tl = Math.hypot(tx, ty);
+      if (tl < 1e-3) {
+        tx = 0;
+        ty = 1;
+      } else {
+        tx /= tl;
+        ty /= tl;
+      }
+      const hw = rThigh + (rAnkle - rThigh) * t;
+      leftEdge.push({ x: px - ty * hw, y: py + tx * hw });
+      rightEdge.push({ x: px + ty * hw, y: py - tx * hw });
+    }
+    const t0x = knee.x - hip.x;
+    const t0y = knee.y - hip.y;
+    const t0l = Math.max(1e-3, Math.hypot(t0x, t0y));
+    const traceLegPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(leftEdge[0].x, leftEdge[0].y);
+      for (let i = 1; i <= steps; i++) ctx.lineTo(leftEdge[i].x, leftEdge[i].y);
+      for (let i = steps; i >= 0; i--) ctx.lineTo(rightEdge[i].x, rightEdge[i].y);
+      ctx.quadraticCurveTo(
+        hip.x - (t0x / t0l) * rThigh * 1.3,
+        hip.y - (t0y / t0l) * rThigh * 1.3,
+        leftEdge[0].x,
+        leftEdge[0].y,
+      );
+      ctx.closePath();
+    };
+    // Strokes both leg sides between two fractions of its length, `inset` (0..1) toward the centre line,
+    // with alpha stops [offset, alpha] along the stroke; the lines fade in as the leg grows out of the paw.
+    const edgeFade = Math.max(0, Math.min(1, (legLen - 8) / 18));
+    const strokeEdges = (
+      fromFrac: number,
+      toFrac: number,
+      inset: number,
+      color: string,
+      stops: Array<[number, number]>,
+    ) => {
+      if (edgeFade <= 0.01) return;
+      const i0 = Math.round(fromFrac * steps);
+      const i1 = Math.round(toFrac * steps);
+      for (const [edge, other] of [
+        [leftEdge, rightEdge],
+        [rightEdge, leftEdge],
+      ]) {
+        const pts: Vec2[] = [];
+        for (let i = i0; i <= i1; i++) {
+          const cx = (edge[i].x + other[i].x) * 0.5;
+          const cy = (edge[i].y + other[i].y) * 0.5;
+          pts.push({ x: edge[i].x + (cx - edge[i].x) * inset, y: edge[i].y + (cy - edge[i].y) * inset });
+        }
+        const a = pts[0];
+        const b = pts[pts.length - 1];
+        const grad = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
+        for (const [offset, stopAlpha] of stops) grad.addColorStop(offset, colorWithAlpha(color, stopAlpha * edgeFade));
+        ctx.strokeStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.stroke();
+      }
+    };
+
+    // Paw: the seated hind paw's ellipse (incl. scruff dangle), squashing a little as it lands on the key.
+    const scruff = Math.min(1, this.scruffAmount);
+    const restRx = leg.side === 'left' ? 14.5 : 15.0;
+    const pawRx = restRx * (1 - scruff * 0.14) * (1 + leg.squash * 0.14);
+    const pawRy = 11.5 * (1 + scruff * 0.24) * (1 - leg.squash * 0.12);
+    const pawRot = scruff * this.scruffSwing * 0.24;
+    // Outline: a full ring on the seat (like the seated paw), opening toward the ankle as the leg grows.
+    const pawAng = Math.atan2(foot.y - knee.y, foot.x - knee.x);
+    const outlineSpan = Math.PI * (1 - 0.38 * rootIn);
+    const strokePawOutline = (color: string, width: number) => {
+      ctx.save();
+      ctx.shadowOffsetY = 0;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.ellipse(foot.x, foot.y, pawRx, pawRy, pawRot, pawAng - outlineSpan, pawAng + outlineSpan);
+      ctx.stroke();
+      ctx.restore();
+    };
+    const fillPaw = (color: string, shadow: string | null) => {
+      ctx.save();
+      if (shadow && !this.chromaKeyBg) {
+        ctx.shadowColor = shadow;
+        ctx.shadowBlur = 0; /* perf: no per-frame blur */
+        ctx.shadowOffsetY = 2;
+      }
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.ellipse(foot.x, foot.y, pawRx, pawRy, pawRot, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+
+    ctx.save();
+    ctx.globalAlpha *= alpha;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0)';
+    ctx.shadowOffsetY = 0;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (skin) {
+      const flankTone = skin.flankColor ? blendHex(skin.furSecondaryColor, skin.flankColor, 0.45) : skin.furColor;
+      const contrastingLeg = skin.armColor.toLowerCase() !== skin.furColor.toLowerCase();
+      const rootTone = contrastingLeg ? flankTone : skin.armColor;
+      const legGrad = ctx.createLinearGradient(hip.x, hip.y, foot.x, foot.y);
+      legGrad.addColorStop(0.0, colorWithAlpha(rootTone, 0.0));
+      legGrad.addColorStop(0.14, colorWithAlpha(rootTone, 1.0));
+      if (contrastingLeg) {
+        legGrad.addColorStop(0.5, colorWithAlpha(blendHex(flankTone, skin.armColor, 0.55), 1.0));
+        legGrad.addColorStop(0.85, colorWithAlpha(skin.armColor, 1.0));
+      }
+      legGrad.addColorStop(1.0, colorWithAlpha(skin.armColor, 1.0));
+      ctx.fillStyle = legGrad;
+      traceLegPath();
+      ctx.fill();
+      fillPaw(skin.pawColor, skin.isDarkBase ? null : 'rgba(30, 32, 42, 0.22)');
+
+      const edgeColor = skin.pawOutlineColor || skin.outlineColor;
+      if (edgeColor) {
+        ctx.lineWidth = 1.65;
+        strokeEdges(0.22, 1, 0, edgeColor, [[0, 0], [0.28, 0.74], [1, 0.9]]);
+        strokePawOutline(edgeColor, 1.85);
+      } else if (skin.armCreaseColor && legLen > 28) {
+        ctx.lineWidth = 1.3;
+        strokeEdges(0.2, 0.78, 0.14, skin.armCreaseColor, [[0, 0], [0.26, 0.85], [0.84, 0.72], [1, 0]]);
+      }
+    } else if (isRagdoll) {
+      const legGrad = ctx.createLinearGradient(hip.x, hip.y, foot.x, foot.y);
+      legGrad.addColorStop(0.0, 'rgba(226, 219, 208, 0.0)');
+      legGrad.addColorStop(0.14, 'rgba(232, 226, 216, 1.0)');
+      legGrad.addColorStop(0.42, '#f5f1e8');
+      legGrad.addColorStop(1.0, '#f7f5f0');
+      ctx.fillStyle = legGrad;
+      traceLegPath();
+      ctx.fill();
+      fillPaw('#f7f5f0', 'rgba(26, 30, 40, 0.24)');
+
+      ctx.lineWidth = 1.65;
+      strokeEdges(0.22, 1, 0, '#5d5148', [[0, 0], [0.28, 0.74], [1, 0.9]]);
+      strokePawOutline('#5d5148', 1.9);
+    } else {
+      ctx.fillStyle = '#141314';
+      traceLegPath();
+      ctx.fill();
+      fillPaw('#141314', null);
+      // Same light-grey separation lines as the poking arm, so the leg reads against the black body.
+      if (legLen > 28) {
+        ctx.lineWidth = 1.3;
+        strokeEdges(0.18, 0.78, 0.14, 'rgb(216, 218, 222)', [[0, 0], [0.22, 0.65], [0.84, 0.56], [1, 0]]);
+      }
+    }
     ctx.restore();
   }
 
@@ -6080,10 +6378,17 @@ export class KuroCatEngine {
     const scruffFootRot = Math.min(1, this.scruffAmount) * this.scruffSwing * 0.24;
     const scruffFootScaleX = 1 - Math.min(1, this.scruffAmount) * 0.14;
     const scruffFootScaleY = 1 + Math.min(1, this.scruffAmount) * 0.24;
-    for (const [fx, fy, rx, ry] of [
-      [basePt.x - 42 + scruffFootSway, basePt.y - 3 + scruffFootDrop, 14.5 * scruffFootScaleX, 11.5 * scruffFootScaleY],
-      [basePt.x + 32 + scruffFootSway, basePt.y - 1 + scruffFootDrop, 15.0 * scruffFootScaleX, 11.5 * scruffFootScaleY],
-    ]) {
+    // A hind leg reaching for a key replaces its seated paw: this copy of the leg sits behind the body and
+    // render() fades in a copy in front of it (drawHindLeg / hindLegFrontAlpha).
+    const seatedFeet: Array<[LimbSide, number, number, number, number]> = [
+      ['left', basePt.x - 42 + scruffFootSway, basePt.y - 3 + scruffFootDrop, 14.5 * scruffFootScaleX, 11.5 * scruffFootScaleY],
+      ['right', basePt.x + 32 + scruffFootSway, basePt.y - 1 + scruffFootDrop, 15.0 * scruffFootScaleX, 11.5 * scruffFootScaleY],
+    ];
+    for (const [side, fx, fy, rx, ry] of seatedFeet) {
+      if (this.hindLegs[side].progress > 0) {
+        this.drawHindLeg(ctx, this.hindLegs[side], breath, 1);
+        continue;
+      }
       ctx.beginPath();
       ctx.ellipse(fx, fy, rx, ry, scruffFootRot, 0, Math.PI * 2);
       ctx.fill();

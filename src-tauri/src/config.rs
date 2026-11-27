@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn default_cat_breed() -> String {
@@ -56,31 +56,6 @@ pub fn normalize_live_chroma_color(raw: &str) -> String {
         "green" => "green".to_string(),
         "magenta" => "magenta".to_string(),
         _ => "blue".to_string(),
-    }
-}
-
-pub fn default_render_mode() -> String {
-    "3d".to_string()
-}
-
-pub fn normalize_render_mode(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "2d" => "2d".to_string(),
-        _ => "3d".to_string(),
-    }
-}
-
-pub fn default_collar_color() -> String {
-    "none".to_string()
-}
-
-pub fn normalize_collar_color(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "red" => "red".to_string(),
-        "blue" => "blue".to_string(),
-        "pink" => "pink".to_string(),
-        "green" => "green".to_string(),
-        _ => "none".to_string(),
     }
 }
 
@@ -144,26 +119,24 @@ pub fn normalize_keyboard_orientation(raw: &str) -> String {
     }
 }
 
-pub fn default_tail_key_mode() -> String {
-    "smart".to_string()
-}
-
-pub fn normalize_tail_key_mode(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "custom" => "custom".to_string(),
-        "edge" => "edge".to_string(),
-        "off" => "off".to_string(),
-        _ => "smart".to_string(),
-    }
-}
-
+/// Keys the tail presses (host keyboard layout ids). An empty list turns the tail off.
 pub fn default_tail_key_ids() -> Vec<String> {
-    vec![
-        "enter".to_string(),
-        "space".to_string(),
-        "bs".to_string(),
-        "esc".to_string(),
-    ]
+    vec!["enter".to_string(), "bs".to_string(), "esc".to_string()]
+}
+
+/// Keys a hind leg presses. An empty list turns the hind legs off.
+pub fn default_hind_key_ids() -> Vec<String> {
+    vec!["space".to_string()]
+}
+
+/// Normalizes both limb lists; a key may belong to one limb only and the hind leg keeps it.
+pub fn normalize_limb_key_ids(tail: &[String], hind: &[String]) -> (Vec<String>, Vec<String>) {
+    let hind = normalize_tail_key_ids(hind);
+    let tail = normalize_tail_key_ids(tail)
+        .into_iter()
+        .filter(|id| !hind.contains(id))
+        .collect();
+    (tail, hind)
 }
 
 pub fn normalize_tail_key_ids(raw: &[String]) -> Vec<String> {
@@ -219,10 +192,13 @@ pub struct AppSettings {
     pub keyboard_orientation: String,
     #[serde(default = "default_privacy_password_guard")]
     pub privacy_password_guard: bool,
-    #[serde(default = "default_tail_key_mode")]
-    pub tail_key_mode: String,
+    /// Privacy mode switched on by hand (e.g. while screen sharing): same as a focused password field.
+    #[serde(default)]
+    pub manual_privacy: bool,
     #[serde(default = "default_tail_key_ids")]
     pub tail_key_ids: Vec<String>,
+    #[serde(default = "default_hind_key_ids")]
+    pub hind_key_ids: Vec<String>,
     #[serde(default = "default_obs_enabled")]
     pub obs_enabled: bool,
     #[serde(default = "default_obs_port")]
@@ -235,16 +211,22 @@ pub struct AppSettings {
     pub live_chroma_color: String,
     #[serde(default)]
     pub live_hide_pet: bool,
-    #[serde(default = "default_render_mode")]
-    pub render_mode: String,
-    #[serde(default = "default_collar_color")]
-    pub collar_color: String,
     #[serde(default = "default_headphone_mode")]
     pub headphone_mode: String,
     #[serde(default = "default_fps_cap")]
     pub fps_cap: u16,
     #[serde(default = "default_language")]
     pub language: String,
+    /// Active workshop (`.kurocat`) skin id; `None` shows the regular 2D cat.
+    #[serde(default)]
+    pub workshop_skin_id: Option<String>,
+    /// Keyboard theme: a built-in id (`keyboard_themes::BUILTIN_THEME_IDS`) or an imported
+    /// `.kurokb` id; `None` draws the default keyboard.
+    #[serde(default)]
+    pub keyboard_theme_id: Option<String>,
+    /// Workshop accessories worn on the 2.5D skin, in wearing order.
+    #[serde(default)]
+    pub workshop_accessory_ids: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -270,21 +252,60 @@ impl Default for AppSettings {
             keyboard_layout: default_keyboard_layout(),
             keyboard_orientation: default_keyboard_orientation(),
             privacy_password_guard: default_privacy_password_guard(),
-            tail_key_mode: default_tail_key_mode(),
+            manual_privacy: false,
             tail_key_ids: default_tail_key_ids(),
+            hind_key_ids: default_hind_key_ids(),
             obs_enabled: default_obs_enabled(),
             obs_port: default_obs_port(),
             obs_hide_pet: default_obs_hide_pet(),
             live_capture_enabled: false,
             live_chroma_color: default_live_chroma_color(),
             live_hide_pet: false,
-            render_mode: default_render_mode(),
-            collar_color: default_collar_color(),
             headphone_mode: default_headphone_mode(),
             fps_cap: default_fps_cap(),
             language: default_language(),
+            workshop_skin_id: None,
+            keyboard_theme_id: None,
+            workshop_accessory_ids: Vec::new(),
         }
     }
+}
+
+/// TapWhisker keeps its own data directory so it never shares settings with an installed TapWhisker.
+const APP_DATA_DIR_NAME: &str = "tapwhisker";
+
+#[cfg(target_os = "macos")]
+const MACOS_LAUNCH_AGENT_LABEL: &str = "com.gcdm.tapwhisker";
+
+/// Workshop decorations per skin; worn accessories never go past it.
+pub const MAX_WORN_ACCESSORIES: usize = 8;
+
+/// Keeps accessories still in the store, once each, in order, at most `MAX_WORN_ACCESSORIES`.
+pub fn normalize_accessory_ids(raw: &[String]) -> Vec<String> {
+    let root = app_data_dir();
+    let mut out: Vec<String> = Vec::new();
+    for id in raw {
+        let id = id.trim().to_ascii_lowercase();
+        if out.len() < MAX_WORN_ACCESSORIES
+            && !out.contains(&id)
+            && crate::accessories::exists(&root, &id)
+        {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// Keeps a built-in theme id or an imported theme that is still in the store.
+pub fn normalize_keyboard_theme_id(raw: Option<String>) -> Option<String> {
+    raw.filter(|id| {
+        crate::keyboard_themes::is_builtin(id)
+            || crate::keyboard_themes::exists(&app_data_dir(), id)
+    })
+}
+
+pub fn normalize_workshop_skin_id(raw: Option<String>) -> Option<String> {
+    raw.filter(|id| crate::workshop_skins::exists(&app_data_dir(), id))
 }
 
 pub fn app_data_dir() -> PathBuf {
@@ -293,7 +314,7 @@ pub fn app_data_dir() -> PathBuf {
         let base = std::env::var("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("."));
-        base.join("kuro-cat-pet")
+        base.join(APP_DATA_DIR_NAME)
     }
     #[cfg(target_os = "macos")]
     {
@@ -302,14 +323,14 @@ pub fn app_data_dir() -> PathBuf {
             .unwrap_or_else(|_| PathBuf::from("."));
         home.join("Library")
             .join("Application Support")
-            .join("kuro-cat-pet")
+            .join(APP_DATA_DIR_NAME)
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let home = std::env::var("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("."));
-        home.join(".config").join("kuro-cat-pet")
+        home.join(".config").join(APP_DATA_DIR_NAME)
     }
 }
 
@@ -323,14 +344,18 @@ pub fn load_settings() -> AppSettings {
         if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&content) {
             parsed.scale = parsed.scale.clamp(0.20, 1.50);
             parsed.opacity = normalize_opacity(parsed.opacity);
-            parsed.tail_key_mode = normalize_tail_key_mode(&parsed.tail_key_mode);
-            parsed.tail_key_ids = normalize_tail_key_ids(&parsed.tail_key_ids);
-            parsed.render_mode = normalize_render_mode(&parsed.render_mode);
+            (parsed.tail_key_ids, parsed.hind_key_ids) =
+                normalize_limb_key_ids(&parsed.tail_key_ids, &parsed.hind_key_ids);
             parsed.live_chroma_color = normalize_live_chroma_color(&parsed.live_chroma_color);
-            parsed.collar_color = normalize_collar_color(&parsed.collar_color);
             parsed.headphone_mode = normalize_headphone_mode(&parsed.headphone_mode);
             parsed.fps_cap = normalize_fps_cap(parsed.fps_cap);
             parsed.language = normalize_language(&parsed.language);
+            if !crate::cats::cat_exists(&parsed.cat_breed) {
+                parsed.cat_breed = default_cat_breed();
+            }
+            parsed.workshop_skin_id = normalize_workshop_skin_id(parsed.workshop_skin_id.take());
+            parsed.keyboard_theme_id = normalize_keyboard_theme_id(parsed.keyboard_theme_id.take());
+            parsed.workshop_accessory_ids = normalize_accessory_ids(&parsed.workshop_accessory_ids);
             return parsed;
         }
     }
@@ -341,15 +366,36 @@ pub fn save_settings(settings: &AppSettings) {
     let _ = try_save_settings(settings);
 }
 
+/// Error returned to the webviews when a settings change cannot be written to disk.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsSaveError {
+    pub code: &'static str,
+    pub detail: String,
+}
+
+impl SettingsSaveError {
+    pub fn from_io(err: std::io::Error) -> Self {
+        Self {
+            code: "saveFailed",
+            detail: err.to_string(),
+        }
+    }
+}
+
 pub fn try_save_settings(settings: &AppSettings) -> std::io::Result<()> {
+    try_save_settings_to(&config_path(), settings)
+}
+
+pub fn try_save_settings_to(path: &Path, settings: &AppSettings) -> std::io::Result<()> {
     static NEXT_WRITE: AtomicUsize = AtomicUsize::new(0);
-    let path = config_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(settings).map_err(std::io::Error::other)?;
     let write_id = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
-    let temporary_path = path.with_extension(format!("json.{}.{write_id}.tmp", std::process::id()));
+    let temporary_path =
+        path.with_extension(format!("json.{}.{write_id}.tmp", std::process::id()));
     let result = fs::write(&temporary_path, json).and_then(|()| fs::rename(&temporary_path, path));
     if result.is_err() {
         let _ = fs::remove_file(temporary_path);
@@ -374,8 +420,8 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
     }
 
     let subkey = to_wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let value_name = to_wide("KuroCat");
-    let legacy_value_name = to_wide("KuroCatPet");
+    let value_name = to_wide("TapWhisker");
+    let legacy_value_name = to_wide("TapWhiskerPet");
 
     unsafe {
         let mut hkey: HKEY = std::ptr::null_mut();
@@ -428,7 +474,7 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
 pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
     let agents_dir = PathBuf::from(home).join("Library").join("LaunchAgents");
-    let plist_path = agents_dir.join("com.kurocat.pet.plist");
+    let plist_path = agents_dir.join(format!("{MACOS_LAUNCH_AGENT_LABEL}.plist"));
 
     if enabled {
         fs::create_dir_all(&agents_dir).map_err(|e| e.to_string())?;
@@ -442,17 +488,18 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.kurocat.pet</string>
+    <string>{label}</string>
     <key>ProgramArguments</key>
     <array>
-        <string>{}</string>
+        <string>{exe}</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
 </dict>
 </plist>
 "#,
-            exe
+            label = MACOS_LAUNCH_AGENT_LABEL,
+            exe = exe
         );
         fs::write(plist_path, plist).map_err(|e| e.to_string())
     } else {
@@ -474,7 +521,7 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
             PathBuf::from(home).join(".config")
         });
     let autostart_dir = config_root.join("autostart");
-    let desktop_path = autostart_dir.join("kurocat.desktop");
+    let desktop_path = autostart_dir.join("tapwhisker.desktop");
 
     if enabled {
         fs::create_dir_all(&autostart_dir).map_err(|e| e.to_string())?;
@@ -485,10 +532,10 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
         let entry = format!(
             "[Desktop Entry]\n\
              Type=Application\n\
-             Name=KuroCat\n\
+             Name=TapWhisker\n\
              Comment=Minimalist desktop cat typing & mouse companion\n\
              Exec=\"{exe}\"\n\
-             Icon=KuroCat\n\
+             Icon=TapWhisker\n\
              Terminal=false\n\
              X-GNOME-Autostart-enabled=true\n",
             exe = exe.replace('"', "\\\"")
@@ -518,13 +565,13 @@ pub fn create_desktop_shortcut() -> Result<String, String> {
 
     let script = format!(
         "$desktop = [Environment]::GetFolderPath('Desktop'); \
-         $lnk = Join-Path $desktop 'KuroCat.lnk'; \
+         $lnk = Join-Path $desktop 'TapWhisker.lnk'; \
          $ws = New-Object -ComObject WScript.Shell; \
          $s = $ws.CreateShortcut($lnk); \
          $s.TargetPath = '{exe}'; \
          $s.WorkingDirectory = '{wd}'; \
          $s.IconLocation = '{exe},0'; \
-         $s.Description = 'KuroCat Desktop Companion'; \
+         $s.Description = 'TapWhisker Desktop Companion'; \
          $s.Save(); \
          Write-Output $lnk",
         exe = exe_str,
@@ -560,12 +607,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tail_key_mode_normalizes_safely() {
-        assert_eq!(normalize_tail_key_mode("smart"), "smart");
-        assert_eq!(normalize_tail_key_mode(" CUSTOM "), "custom");
-        assert_eq!(normalize_tail_key_mode("edge"), "edge");
-        assert_eq!(normalize_tail_key_mode("OFF"), "off");
-        assert_eq!(normalize_tail_key_mode("invalid"), "smart");
+    fn limb_key_lists_are_exclusive_and_hind_wins() {
+        let tail = vec!["Enter".to_string(), "space".to_string(), "bs".to_string()];
+        let hind = vec!["SPACE".to_string(), "space".to_string()];
+        let (tail, hind) = normalize_limb_key_ids(&tail, &hind);
+        assert_eq!(tail, vec!["enter".to_string(), "bs".to_string()]);
+        assert_eq!(hind, vec!["space".to_string()]);
+        let (tail, hind) = normalize_limb_key_ids(&[], &[]);
+        assert!(tail.is_empty() && hind.is_empty());
+    }
+
+    #[test]
+    fn old_tail_mode_settings_load_with_both_lists() {
+        // Settings written before the hind-leg list: `tailKeyMode` is ignored, Space moves to the hind leg.
+        let old = r#"{
+            "x": null, "y": null, "scale": 1.0, "alwaysOnTop": true, "clickThroughLocked": false,
+            "showKeyBubbles": true, "soundEnabled": true, "autostart": false,
+            "tailKeyMode": "smart", "tailKeyIds": ["enter", "space", "bs", "esc"]
+        }"#;
+        let mut parsed: AppSettings = serde_json::from_str(old).expect("old json should parse");
+        (parsed.tail_key_ids, parsed.hind_key_ids) =
+            normalize_limb_key_ids(&parsed.tail_key_ids, &parsed.hind_key_ids);
+        assert_eq!(parsed.hind_key_ids, vec!["space".to_string()]);
+        assert_eq!(
+            parsed.tail_key_ids,
+            vec!["enter".to_string(), "bs".to_string(), "esc".to_string()]
+        );
+        let json = serde_json::to_value(&parsed).unwrap();
+        assert!(json.get("tailKeyMode").is_none());
+        assert_eq!(json["hindKeyIds"], serde_json::json!(["space"]));
     }
 
     #[test]
@@ -596,8 +666,8 @@ mod tests {
             "autostart": false
         }"#;
         let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy json should parse");
-        assert_eq!(parsed.tail_key_mode, "smart");
         assert_eq!(parsed.tail_key_ids, default_tail_key_ids());
+        assert_eq!(parsed.hind_key_ids, default_hind_key_ids());
         assert!(!parsed.typing_sound_enabled);
     }
 
@@ -674,6 +744,85 @@ mod tests {
         assert!(round_tripped.live_capture_enabled);
         assert_eq!(round_tripped.live_chroma_color, "magenta");
         assert!(round_tripped.live_hide_pet);
+    }
+
+    #[test]
+    fn settings_save_reports_io_failure_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!(
+            "tapwhisker-settings-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut s = AppSettings::default();
+        s.workshop_skin_id = Some("0123456789abcdef".to_string());
+        let path = dir.join("settings.json");
+        try_save_settings_to(&path, &s).expect("writable path saves");
+        let back: AppSettings =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back.workshop_skin_id, s.workshop_skin_id);
+
+        // A regular file where the parent directory should be makes the write fail.
+        let blocker = dir.join("not-a-dir");
+        fs::write(&blocker, b"x").unwrap();
+        let err = try_save_settings_to(&blocker.join("settings.json"), &s).unwrap_err();
+        let reported = SettingsSaveError::from_io(err);
+        assert_eq!(reported.code, "saveFailed");
+        assert!(!reported.detail.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workshop_skin_id_defaults_and_round_trips() {
+        let legacy = r#"{
+            "x": null,
+            "y": null,
+            "scale": 1.0,
+            "alwaysOnTop": true,
+            "clickThroughLocked": false,
+            "showKeyBubbles": true,
+            "soundEnabled": true,
+            "autostart": false
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy json should parse");
+        assert_eq!(parsed.workshop_skin_id, None);
+
+        let mut s = AppSettings::default();
+        s.workshop_skin_id = Some("0123456789abcdef".to_string());
+        let serialized = serde_json::to_value(&s).expect("settings should serialize");
+        assert_eq!(
+            serialized.get("workshopSkinId").and_then(|v| v.as_str()),
+            Some("0123456789abcdef")
+        );
+        let round_tripped: AppSettings =
+            serde_json::from_value(serialized).expect("round-trip should parse");
+        assert_eq!(round_tripped.workshop_skin_id.as_deref(), Some("0123456789abcdef"));
+
+        let cleared = serde_json::to_value(AppSettings::default()).unwrap();
+        assert!(cleared.get("workshopSkinId").is_some_and(|v| v.is_null()));
+    }
+
+    #[test]
+    fn keyboard_theme_id_defaults_and_keeps_builtins() {
+        let legacy = r#"{"x": null, "y": null, "scale": 1.0, "alwaysOnTop": true,
+            "clickThroughLocked": false, "showKeyBubbles": true, "soundEnabled": true,
+            "autostart": false}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy json should parse");
+        assert_eq!(parsed.keyboard_theme_id, None);
+        let mut s = AppSettings::default();
+        s.keyboard_theme_id = Some("midnightHacker".to_string());
+        let serialized = serde_json::to_value(&s).unwrap();
+        assert_eq!(
+            serialized.get("keyboardThemeId").and_then(|v| v.as_str()),
+            Some("midnightHacker")
+        );
+        assert_eq!(
+            normalize_keyboard_theme_id(Some("midnightHacker".to_string())).as_deref(),
+            Some("midnightHacker")
+        );
+        assert_eq!(normalize_keyboard_theme_id(Some("../evil".to_string())), None);
     }
 
     #[test]

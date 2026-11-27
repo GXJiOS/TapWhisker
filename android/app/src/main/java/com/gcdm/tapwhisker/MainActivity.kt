@@ -1,4 +1,4 @@
-package com.kurocat.pet
+package com.gcdm.tapwhisker
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -43,7 +43,7 @@ import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
-class MainActivity : AppCompatActivity(), KuroPetListener {
+class MainActivity : AppCompatActivity(), TapWhiskerPetListener {
 
     private var previewWebView: WebView? = null
     private var previewReady = false
@@ -80,7 +80,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(buildUi())
-        KuroEventBus.register(this)
+        TapWhiskerEventBus.register(this)
         requestNotificationPermissionIfNeeded()
         refreshAllUi()
     }
@@ -97,7 +97,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
     }
 
     override fun onDestroy() {
-        KuroEventBus.unregister(this)
+        TapWhiskerEventBus.unregister(this)
         previewWebView?.destroy()
         previewWebView = null
         super.onDestroy()
@@ -126,8 +126,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
     }
 
     private fun isAccessibilityEnabled(): Boolean {
-        if (KuroEventBus.accessibilityConnected.get()) return true
-        val expected = ComponentName(this, KuroAccessibilityService::class.java).flattenToString()
+        if (TapWhiskerEventBus.accessibilityConnected.get()) return true
+        val expected = ComponentName(this, TapWhiskerAccessibilityService::class.java).flattenToString()
         val enabled = Settings.Secure.getString(
             contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
@@ -171,7 +171,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "🐈‍⬛ KuroCat Android"
+            text = "🐈‍⬛ TapWhisker Android"
             setTextColor(0xFFF4F6FA.toInt())
             textSize = 23f
             typeface = Typeface.DEFAULT_BOLD
@@ -255,7 +255,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         previewReady = true
                         loadingLabel.visibility = View.GONE
-                        android.util.Log.i("KuroCat", "previewReady url=$url")
+                        android.util.Log.i("TapWhisker", "previewReady url=$url")
                         syncPreviewJs()
                     }
                 }
@@ -285,7 +285,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
                                 val now = System.currentTimeMillis()
                                 if (now - lastMoveJsAt >= 30L) {
                                     lastMoveJsAt = now
-                                    evalPreviewJs("window.KuroAndroid && window.KuroAndroid.petMove($nx, $ny, true);")
+                                    evalPreviewJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.petMove($nx, $ny, true);")
                                 }
                             }
                             true
@@ -294,11 +294,11 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
                             v.parent?.requestDisallowInterceptTouchEvent(false)
                             if (rubbing) {
                                 rubbing = false
-                                evalPreviewJs("window.KuroAndroid && window.KuroAndroid.petMove(-1, -1, false);")
+                                evalPreviewJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.petMove(-1, -1, false);")
                             } else {
                                 val dt = System.currentTimeMillis() - downAt
                                 if (dt < 450L) {
-                                    evalPreviewJs("window.KuroAndroid && window.KuroAndroid.tapAt($nx, $ny);")
+                                    evalPreviewJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.tapAt($nx, $ny);")
                                 }
                             }
                             true
@@ -307,7 +307,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
                             v.parent?.requestDisallowInterceptTouchEvent(false)
                             if (rubbing) {
                                 rubbing = false
-                                evalPreviewJs("window.KuroAndroid && window.KuroAndroid.petMove(-1, -1, false);")
+                                evalPreviewJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.petMove(-1, -1, false);")
                             }
                             true
                         }
@@ -351,7 +351,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         val (ovBadge, ovBtn) = addPermissionRow(
             permCard,
             "1. 悬浮窗权限",
-            "让小猫 / 鲸鱼娘透明置顶显示在微信、小红书、桌面等任意页面上层",
+            "让小猫透明置顶显示在微信、小红书、桌面等任意页面上层",
             "去开启"
         ) {
             val intent = Intent(
@@ -368,17 +368,17 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         val (a11yBadge, a11yBtn) = addPermissionRow(
             permCard,
             "2. 无障碍打字联动（推荐）",
-            "感知任意 App 打字节奏与密码框自动闭眼捂眼（绝不读取/上传文本）",
+            "感知任意 App 打字节奏与密码框自动闭眼（绝不读取/上传文本）",
             "去开启"
         ) {
-            Toast.makeText(this, "请在「已下载的应用 / 已安装的服务」中开启 KuroCat", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "请在「已下载的应用 / 已安装的服务」中开启 TapWhisker", Toast.LENGTH_LONG).show()
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
         a11yStatusBadge = a11yBadge
         a11yPermBtn = a11yBtn
 
         // Skin Picker Card
-        val skinCard = makeCard(root, "切换外观（6 款猫咪 + 🐳 大肥鱼鲸鱼娘）")
+        val skinCard = makeCard(root, "切换外观（6 款猫咪）")
         val skinScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
         }
@@ -386,7 +386,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        KuroPrefs.SKINS.forEachIndexed { idx, skin ->
+        TapWhiskerPrefs.SKINS.forEachIndexed { idx, skin ->
             val btn = TextView(this).apply {
                 text = "${skin.emoji} ${skin.name}"
                 textSize = 13.5f
@@ -399,8 +399,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
                     if (idx > 0) leftMargin = dp(8)
                 }
                 setOnClickListener {
-                    KuroPrefs.setBreed(this@MainActivity, skin.id)
-                    KuroEventBus.postSettingsChanged()
+                    TapWhiskerPrefs.setBreed(this@MainActivity, skin.id)
+                    TapWhiskerEventBus.postSettingsChanged()
                     refreshAllUi()
                 }
             }
@@ -421,23 +421,23 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             )
         }
         btnLayout65 = makeSegButton("65% 紧凑") {
-            KuroPrefs.setLayout(this, "65")
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setLayout(this, "65")
+            TapWhiskerEventBus.postSettingsChanged()
             refreshAllUi()
         }
         btnLayout108 = makeSegButton("108 全尺寸") {
-            KuroPrefs.setLayout(this, "108")
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setLayout(this, "108")
+            TapWhiskerEventBus.postSettingsChanged()
             refreshAllUi()
         }
         btnOrientCat = makeSegButton("面向猫咪") {
-            KuroPrefs.setOrientation(this, "cat")
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setOrientation(this, "cat")
+            TapWhiskerEventBus.postSettingsChanged()
             refreshAllUi()
         }
         btnOrientViewer = makeSegButton("面向观众") {
-            KuroPrefs.setOrientation(this, "viewer")
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setOrientation(this, "viewer")
+            TapWhiskerEventBus.postSettingsChanged()
             refreshAllUi()
         }
         segRow.addView(btnLayout65)
@@ -470,18 +470,18 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             }
         }
         btnTailSmart = makeSegButton("智能") {
-            KuroPrefs.setTailKeyMode(this, "smart")
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setTailKeyMode(this, "smart")
+            TapWhiskerEventBus.postSettingsChanged()
             refreshAllUi()
         }
         btnTailEdge = makeSegButton("边缘") {
-            KuroPrefs.setTailKeyMode(this, "edge")
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setTailKeyMode(this, "edge")
+            TapWhiskerEventBus.postSettingsChanged()
             refreshAllUi()
         }
         btnTailOff = makeSegButton("关闭") {
-            KuroPrefs.setTailKeyMode(this, "off")
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setTailKeyMode(this, "off")
+            TapWhiskerEventBus.postSettingsChanged()
             refreshAllUi()
         }
         tailSegRow.addView(btnTailSmart)
@@ -513,8 +513,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             background = roundedBg(0x16C8F538, 8)
             setPadding(dp(8), dp(3), dp(8), dp(3))
             setOnClickListener {
-                KuroPrefs.setScale(this@MainActivity, 0.78f)
-                KuroEventBus.postSettingsChanged()
+                TapWhiskerPrefs.setScale(this@MainActivity, 0.78f)
+                TapWhiskerEventBus.postSettingsChanged()
                 refreshAllUi()
                 Toast.makeText(this@MainActivity, "已恢复默认缩放 78%", Toast.LENGTH_SHORT).show()
             }
@@ -524,7 +524,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
 
         scaleSeekBar = SeekBar(this).apply {
             max = 105 // 35..140 -> progress + 35
-            progress = (KuroPrefs.getScale(this@MainActivity) * 100).roundToInt() - 35
+            progress = (TapWhiskerPrefs.getScale(this@MainActivity) * 100).roundToInt() - 35
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -536,8 +536,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
                     val pct = (progress + 35).coerceIn(35, 140)
                     scaleValueText.text = "$pct%"
                     if (fromUser) {
-                        KuroPrefs.setScale(this@MainActivity, pct / 100f)
-                        KuroEventBus.postSettingsChanged()
+                        TapWhiskerPrefs.setScale(this@MainActivity, pct / 100f)
+                        TapWhiskerEventBus.postSettingsChanged()
                     }
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
@@ -570,8 +570,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             background = roundedBg(0x16C8F538, 8)
             setPadding(dp(8), dp(3), dp(8), dp(3))
             setOnClickListener {
-                KuroPrefs.setOpacity(this@MainActivity, 1.0f)
-                KuroEventBus.postSettingsChanged()
+                TapWhiskerPrefs.setOpacity(this@MainActivity, 1.0f)
+                TapWhiskerEventBus.postSettingsChanged()
                 refreshAllUi()
                 Toast.makeText(this@MainActivity, "已恢复默认不透明度 100%", Toast.LENGTH_SHORT).show()
             }
@@ -581,7 +581,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
 
         opacitySeekBar = SeekBar(this).apply {
             max = 80 // 20..100 -> progress + 20
-            progress = (KuroPrefs.getOpacity(this@MainActivity) * 100).roundToInt() - 20
+            progress = (TapWhiskerPrefs.getOpacity(this@MainActivity) * 100).roundToInt() - 20
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -593,8 +593,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
                     val pct = (progress + 20).coerceIn(20, 100)
                     opacityValueText.text = "$pct%"
                     if (fromUser) {
-                        KuroPrefs.setOpacity(this@MainActivity, pct / 100f)
-                        KuroEventBus.postSettingsChanged()
+                        TapWhiskerPrefs.setOpacity(this@MainActivity, pct / 100f)
+                        TapWhiskerEventBus.postSettingsChanged()
                     }
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
@@ -629,10 +629,10 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             background = roundedBg(0x18FFFFFF, 10, 0x26FFFFFF, 1)
             setPadding(dp(12), dp(7), dp(12), dp(7))
             setOnClickListener {
-                KuroPrefs.clearOverlayPos(this@MainActivity)
-                if (KuroEventBus.overlayRunning.get()) {
-                    val intent = Intent(this@MainActivity, KuroOverlayService::class.java)
-                        .setAction("com.kurocat.pet.ACTION_RESET_POS")
+                TapWhiskerPrefs.clearOverlayPos(this@MainActivity)
+                if (TapWhiskerEventBus.overlayRunning.get()) {
+                    val intent = Intent(this@MainActivity, TapWhiskerOverlayService::class.java)
+                        .setAction("com.gcdm.tapwhisker.ACTION_RESET_POS")
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         startForegroundService(intent)
                     } else {
@@ -651,17 +651,17 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             "🔒 锁定触摸穿透（不挡打字与点击）",
             "开启后手指可穿透小猫操作下方 App；下拉通知栏点「解锁穿透」即可随时拖动"
         ) { checked ->
-            KuroPrefs.setTouchThroughLocked(this, checked)
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setTouchThroughLocked(this, checked)
+            TapWhiskerEventBus.postSettingsChanged()
         }
         addDivider(switchCard)
         swPrivacy = addSwitchRow(
             switchCard,
-            "🙈 输密码自动闭眼 / 捂眼防偷窥",
-            "切入密码输入框时猫咪自动闭眼、大肥鱼双手捂眼并隐藏按键气泡"
+            "🙈 输密码自动闭眼防偷窥",
+            "切入密码输入框时猫咪自动闭眼并隐藏按键气泡"
         ) { checked ->
-            KuroPrefs.setPrivacyGuardEnabled(this, checked)
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setPrivacyGuardEnabled(this, checked)
+            TapWhiskerEventBus.postSettingsChanged()
         }
         addDivider(switchCard)
         swBubbles = addSwitchRow(
@@ -669,8 +669,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             "💬 显示悬浮 3D 按键气泡",
             "敲击键盘时在头顶弹出可爱键帽气泡"
         ) { checked ->
-            KuroPrefs.setShowKeyBubbles(this, checked)
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setShowKeyBubbles(this, checked)
+            TapWhiskerEventBus.postSettingsChanged()
         }
         addDivider(switchCard)
         swSound = addSwitchRow(
@@ -678,8 +678,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             "🔊 摸头呼噜声",
             "单击悬浮小猫或预览画布摸头时播放真猫温柔呼噜声"
         ) { checked ->
-            KuroPrefs.setSoundEnabled(this, checked)
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setSoundEnabled(this, checked)
+            TapWhiskerEventBus.postSettingsChanged()
         }
         addDivider(switchCard)
         swTypingSound = addSwitchRow(
@@ -687,8 +687,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             "⌨️ 打字键鼠音效",
             "敲击键盘时同步播放柔和机械按键音效（默认关闭）"
         ) { checked ->
-            KuroPrefs.setTypingSoundEnabled(this, checked)
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setTypingSoundEnabled(this, checked)
+            TapWhiskerEventBus.postSettingsChanged()
         }
         addDivider(switchCard)
         swHeadphones = addSwitchRow(
@@ -696,8 +696,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             "🎧 电竞耳机",
             "为猫咪戴上发光电竞耳机（支持 6 款猫咪皮肤）"
         ) { checked ->
-            KuroPrefs.setHeadphonesEnabled(this, checked)
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setHeadphonesEnabled(this, checked)
+            TapWhiskerEventBus.postSettingsChanged()
         }
         addDivider(switchCard)
         swFpsEco = addSwitchRow(
@@ -705,14 +705,14 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             "🔋 30 FPS 省电模式",
             "降低后台悬浮帧率，长时间挂机更省电"
         ) { checked ->
-            KuroPrefs.setFpsCap(this, if (checked) 30 else 0)
-            KuroEventBus.postSettingsChanged()
+            TapWhiskerPrefs.setFpsCap(this, if (checked) 30 else 0)
+            TapWhiskerEventBus.postSettingsChanged()
         }
 
         // Built-in Live Test Card (works immediately even before enabling Accessibility!)
-        val testCard = makeCard(root, "现场测试打字 & 密码捂眼")
+        val testCard = makeCard(root, "现场测试打字 & 密码闭眼")
         val normalInput = EditText(this).apply {
-            hint = "在这里随便打几个字，看看上方小猫/鲸鱼娘同步敲键盘…"
+            hint = "在这里随便打几个字，看看上方小猫同步敲键盘…"
             setHintTextColor(0xFF6B7791.toInt())
             setTextColor(0xFFF4F6FA.toInt())
             textSize = 13.5f
@@ -722,11 +722,11 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                     inAppPrivacyActive = false
-                    KuroEventBus.postPrivacyChanged(false)
+                    TapWhiskerEventBus.postPrivacyChanged(false)
                     if (count == 0 && before > 0) {
-                        KuroEventBus.postTypingBurst(1, "delete")
+                        TapWhiskerEventBus.postTypingBurst(1, "delete")
                     } else if (count > 0) {
-                        KuroEventBus.postTypingBurst(count.coerceAtMost(3), "char")
+                        TapWhiskerEventBus.postTypingBurst(count.coerceAtMost(3), "char")
                     }
                 }
                 override fun afterTextChanged(s: Editable?) {}
@@ -734,14 +734,14 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             setOnFocusChangeListener { _, hasFocus ->
                 if (hasFocus) {
                     inAppPrivacyActive = false
-                    KuroEventBus.postPrivacyChanged(false)
+                    TapWhiskerEventBus.postPrivacyChanged(false)
                 }
             }
         }
         testCard.addView(normalInput)
 
         val pwdInput = EditText(this).apply {
-            hint = "点这里测试输入密码：猫咪自动闭眼 / 大肥鱼捂眼…"
+            hint = "点这里测试输入密码：猫咪自动闭眼…"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setHintTextColor(0xFF6B7791.toInt())
             setTextColor(0xFFF4F6FA.toInt())
@@ -756,15 +756,15 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             }
             setOnFocusChangeListener { _, hasFocus ->
                 inAppPrivacyActive = hasFocus
-                KuroEventBus.postPrivacyChanged(hasFocus && KuroPrefs.isPrivacyGuardEnabled(this@MainActivity))
+                TapWhiskerEventBus.postPrivacyChanged(hasFocus && TapWhiskerPrefs.isPrivacyGuardEnabled(this@MainActivity))
             }
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                    if (KuroPrefs.isPrivacyGuardEnabled(this@MainActivity)) {
+                    if (TapWhiskerPrefs.isPrivacyGuardEnabled(this@MainActivity)) {
                         inAppPrivacyActive = true
-                        KuroEventBus.postPrivacyChanged(true)
-                        KuroEventBus.postPrivacyTyping()
+                        TapWhiskerEventBus.postPrivacyChanged(true)
+                        TapWhiskerEventBus.postPrivacyTyping()
                     }
                 }
                 override fun afterTextChanged(s: Editable?) {}
@@ -774,7 +774,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
 
         // Footer Tip
         root.addView(TextView(this).apply {
-            text = "悬浮手势：按住拖动移位 · 单击猫头摸头呼噜 · 双击打开设置\n免费开源 · 官网：kurocat.org"
+            text = "悬浮手势：按住拖动移位 · 单击猫头摸头呼噜 · 双击打开设置\n免费开源"
             gravity = Gravity.CENTER
             setTextColor(0xFF6F7B94.toInt())
             textSize = 11.5f
@@ -934,11 +934,11 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
     }
 
     private fun onClickMainToggle() {
-        val running = KuroEventBus.overlayRunning.get()
+        val running = TapWhiskerEventBus.overlayRunning.get()
         val canDraw = Settings.canDrawOverlays(this)
-        android.util.Log.i("KuroCat", "onClickMainToggle running=$running canDraw=$canDraw")
+        android.util.Log.i("TapWhisker", "onClickMainToggle running=$running canDraw=$canDraw")
         if (running) {
-            KuroOverlayService.stop(this)
+            TapWhiskerOverlayService.stop(this)
             refreshAllUi()
             return
         }
@@ -952,7 +952,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             )
             return
         }
-        KuroOverlayService.start(this)
+        TapWhiskerOverlayService.start(this)
         refreshAllUi()
     }
 
@@ -961,7 +961,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         try {
             val hasOverlay = Settings.canDrawOverlays(this)
         val hasA11y = isAccessibilityEnabled()
-        val running = KuroEventBus.overlayRunning.get()
+        val running = TapWhiskerEventBus.overlayRunning.get()
 
         if (hasOverlay) {
             overlayStatusBadge.text = "✓ 已开启"
@@ -1005,8 +1005,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             mainToggleBtn.background = roundedBg(0xFFC8F538.toInt(), 16)
         }
 
-        val curBreed = KuroPrefs.getBreed(this)
-        KuroPrefs.SKINS.forEach { skin ->
+        val curBreed = TapWhiskerPrefs.getBreed(this)
+        TapWhiskerPrefs.SKINS.forEach { skin ->
             val tv = skinButtons[skin.id] ?: return@forEach
             if (skin.id == curBreed) {
                 tv.setTextColor(0xFF0B0E15.toInt())
@@ -1017,48 +1017,48 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             }
         }
 
-        val is108 = KuroPrefs.getLayout(this) == "108"
+        val is108 = TapWhiskerPrefs.getLayout(this) == "108"
         styleSeg(btnLayout65, !is108)
         styleSeg(btnLayout108, is108)
-        val isViewer = KuroPrefs.getOrientation(this) == "viewer"
+        val isViewer = TapWhiskerPrefs.getOrientation(this) == "viewer"
         styleSeg(btnOrientCat, !isViewer)
         styleSeg(btnOrientViewer, isViewer)
-        val tailMode = KuroPrefs.getTailKeyMode(this)
+        val tailMode = TapWhiskerPrefs.getTailKeyMode(this)
         styleSeg(btnTailSmart, tailMode == "smart")
         styleSeg(btnTailEdge, tailMode == "edge")
         styleSeg(btnTailOff, tailMode == "off")
 
-        val pct = (KuroPrefs.getScale(this) * 100).roundToInt()
+        val pct = (TapWhiskerPrefs.getScale(this) * 100).roundToInt()
         scaleValueText.text = "$pct%"
         if (scaleSeekBar.progress != pct - 35) {
             scaleSeekBar.progress = (pct - 35).coerceIn(0, 105)
         }
 
-        val opacityPct = (KuroPrefs.getOpacity(this) * 100).roundToInt().coerceIn(20, 100)
+        val opacityPct = (TapWhiskerPrefs.getOpacity(this) * 100).roundToInt().coerceIn(20, 100)
         opacityValueText.text = "$opacityPct%"
         if (opacitySeekBar.progress != opacityPct - 20) {
             opacitySeekBar.progress = (opacityPct - 20).coerceIn(0, 80)
         }
 
-        if (swTouchThrough.isChecked != KuroPrefs.isTouchThroughLocked(this)) {
-            swTouchThrough.isChecked = KuroPrefs.isTouchThroughLocked(this)
+        if (swTouchThrough.isChecked != TapWhiskerPrefs.isTouchThroughLocked(this)) {
+            swTouchThrough.isChecked = TapWhiskerPrefs.isTouchThroughLocked(this)
         }
-        if (swPrivacy.isChecked != KuroPrefs.isPrivacyGuardEnabled(this)) {
-            swPrivacy.isChecked = KuroPrefs.isPrivacyGuardEnabled(this)
+        if (swPrivacy.isChecked != TapWhiskerPrefs.isPrivacyGuardEnabled(this)) {
+            swPrivacy.isChecked = TapWhiskerPrefs.isPrivacyGuardEnabled(this)
         }
-        if (swBubbles.isChecked != KuroPrefs.isShowKeyBubbles(this)) {
-            swBubbles.isChecked = KuroPrefs.isShowKeyBubbles(this)
+        if (swBubbles.isChecked != TapWhiskerPrefs.isShowKeyBubbles(this)) {
+            swBubbles.isChecked = TapWhiskerPrefs.isShowKeyBubbles(this)
         }
-        if (swSound.isChecked != KuroPrefs.isSoundEnabled(this)) {
-            swSound.isChecked = KuroPrefs.isSoundEnabled(this)
+        if (swSound.isChecked != TapWhiskerPrefs.isSoundEnabled(this)) {
+            swSound.isChecked = TapWhiskerPrefs.isSoundEnabled(this)
         }
-        if (swTypingSound.isChecked != KuroPrefs.isTypingSoundEnabled(this)) {
-            swTypingSound.isChecked = KuroPrefs.isTypingSoundEnabled(this)
+        if (swTypingSound.isChecked != TapWhiskerPrefs.isTypingSoundEnabled(this)) {
+            swTypingSound.isChecked = TapWhiskerPrefs.isTypingSoundEnabled(this)
         }
-        if (swHeadphones.isChecked != KuroPrefs.isHeadphonesEnabled(this)) {
-            swHeadphones.isChecked = KuroPrefs.isHeadphonesEnabled(this)
+        if (swHeadphones.isChecked != TapWhiskerPrefs.isHeadphonesEnabled(this)) {
+            swHeadphones.isChecked = TapWhiskerPrefs.isHeadphonesEnabled(this)
         }
-        val fpsEco = KuroPrefs.getFpsCap(this) == 30
+        val fpsEco = TapWhiskerPrefs.getFpsCap(this) == 30
         if (swFpsEco.isChecked != fpsEco) {
             swFpsEco.isChecked = fpsEco
         }
@@ -1085,36 +1085,36 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
     }
 
     private fun syncPreviewJs() {
-        val json = KuroPrefs.toJsJson(
+        val json = TapWhiskerPrefs.toJsJson(
             this,
-            privacyActive = inAppPrivacyActive || KuroEventBus.privacyActive.get(),
-            audioMuted = KuroEventBus.overlayRunning.get()
+            privacyActive = inAppPrivacyActive || TapWhiskerEventBus.privacyActive.get(),
+            audioMuted = TapWhiskerEventBus.overlayRunning.get()
         )
         val escaped = JSONObject.quote(json)
-        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setSettings($escaped);")
+        evalPreviewJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.setSettings($escaped);")
     }
 
     override fun onTypingBurst(count: Int, kind: String) {
         val safeKind = JSONObject.quote(kind)
-        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.onTypingBurst($count, $safeKind);")
+        evalPreviewJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.onTypingBurst($count, $safeKind);")
     }
 
     override fun onHardwareKey(vk: Int, isDown: Boolean, repeat: Boolean) {
         if (isDown) {
-            evalPreviewJs("window.KuroAndroid && window.KuroAndroid.onKeyDown($vk, $repeat);")
+            evalPreviewJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.onKeyDown($vk, $repeat);")
         } else {
-            evalPreviewJs("window.KuroAndroid && window.KuroAndroid.onKeyUp($vk);")
+            evalPreviewJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.onKeyUp($vk);")
         }
     }
 
     override fun onPrivacyChanged(active: Boolean) {
-        val effective = active && KuroPrefs.isPrivacyGuardEnabled(this)
-        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setPrivacyMode($effective);")
+        val effective = active && TapWhiskerPrefs.isPrivacyGuardEnabled(this)
+        evalPreviewJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.setPrivacyMode($effective);")
     }
 
     override fun onPrivacyTyping() {
-        if (KuroPrefs.isPrivacyGuardEnabled(this)) {
-            evalPreviewJs("window.KuroAndroid && window.KuroAndroid.onPrivacyTyping();")
+        if (TapWhiskerPrefs.isPrivacyGuardEnabled(this)) {
+            evalPreviewJs("window.TapWhiskerAndroid && window.TapWhiskerAndroid.onPrivacyTyping();")
         }
     }
 

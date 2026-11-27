@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for KuroCat Pet",
-  "windows": ["main", "menu", "live"],
+  "description": "Default capabilities for TapWhisker Pet",
+  "windows": ["main", "menu", "live", "photo", "plaza"],
   "permissions": [
     "core:default",
     "core:event:default",

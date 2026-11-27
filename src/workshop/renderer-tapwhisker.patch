@@ -1,0 +1,111 @@
+--- a/src/workshop/renderer.js (chanke17/KuroCat-Workshop@de542f7)
++++ b/src/workshop/renderer.js (TapWhisker)
+@@ -800,8 +800,12 @@
+     ctx.rotate(bTilt);
+     ctx.scale(sx, sy);
+ 
+-    drawDazedPaw(ctx, -34.0, -2.0, 19.0, 18.0);
+-    if ((state.hindFootActive || 0) < 0.35) {
++    // TapWhisker patch: hide the seated paw on the side whose hind leg is reaching (state.hindSide).
++    const dazedHindOut = (state.hindFootActive || 0) >= 0.35;
++    if (!(dazedHindOut && state.hindSide === 'left')) {
++      drawDazedPaw(ctx, -34.0, -2.0, 19.0, 18.0);
++    }
++    if (!(dazedHindOut && state.hindSide !== 'left')) {
+       drawDazedPaw(ctx, 15.0, -2.0, 19.0, 18.0);
+     }
+ 
+@@ -1558,12 +1562,17 @@
+     const leftHindY = bd.hindLeftY, leftHindH = bd.hindLeftH;
+     const rightHindY = bd.hindLeftY + (bd.hindStaggerY - bd.hindLeftY) * stagger;
+     const rightHindH = bd.hindLeftH + (bd.hindStaggerH - bd.hindLeftH) * stagger;
+-    const rightTucked = state.hindFootActive < 0.35;
++    // TapWhisker patch: the reaching hind leg may be the left one (state.hindSide).
++    const hindOut = state.hindFootActive >= 0.35;
++    const rightTucked = !(hindOut && state.hindSide !== 'left');
++    const leftTucked = !(hindOut && state.hindSide === 'left');
+ 
+     ctx.fillStyle = rgbaToCss(pal.hindPaw || pal.paws);
+-    ctx.beginPath();
+-    ctx.ellipse(leftHindX + hindW * 0.5, leftHindY + leftHindH * 0.5, hindW * 0.5, leftHindH * 0.5, 0, 0, Math.PI * 2);
+-    ctx.fill();
++    if (leftTucked) {
++      ctx.beginPath();
++      ctx.ellipse(leftHindX + hindW * 0.5, leftHindY + leftHindH * 0.5, hindW * 0.5, leftHindH * 0.5, 0, 0, Math.PI * 2);
++      ctx.fill();
++    }
+     if (rightTucked) {
+       ctx.beginPath();
+       ctx.ellipse(rightHindX + hindW * 0.5, rightHindY + rightHindH * 0.5, hindW * 0.5, rightHindH * 0.5, 0, 0, Math.PI * 2);
+@@ -6736,8 +6745,10 @@
+ 
+     const scruff = clamp(state.scruffDrag || 0, 0, 1);
+     if (scruff > 0.005) {
+-      const kbFade = clamp(1.0 - scruff * 2.6, 0, 1);
+-      if (kbFade > 0.01) {
++      // TapWhisker patch: `deskOnly` draws just the keyboard and mouse (at full opacity), `hideDesk`
++      // just the cat, so a host can move the cat while the desk stays.
++      const kbFade = opts.deskOnly ? 1 : clamp(1.0 - scruff * 2.6, 0, 1);
++      if (kbFade > 0.01 && !opts.hideDesk) {
+         ctx.save();
+         ctx.globalAlpha *= kbFade;
+         if (state.isTabletActive) {
+@@ -6747,7 +6758,11 @@
+           drawMouse(ctx, state, kbTheme);
+         }
+         drawKeyboard(ctx, state, kbTheme, eyeTheme);
++        ctx.restore();
++      }
++      if (opts.deskOnly) {
+         ctx.restore();
++        return null;
+       }
+       const xforms = drawNativeScruffDragCat(ctx, state, skin, eyeTheme, scruff);
+       drawSparkles(ctx, state);
+@@ -6778,13 +6793,20 @@
+     const hasDecos = skin.decorations && skin.decorations.length > 0;
+     const holdingStylus = !!(state.isTabletActive && state.leftPawActive && dizzy <= 0.35 && lie <= 0.45);
+ 
+-    if (state.isTabletActive) {
+-      drawTablet(ctx, state, kbTheme, eyeTheme);
+-      if (!holdingStylus) drawParkedStylus(ctx, kbTheme);
+-    } else {
+-      drawMouse(ctx, state, kbTheme);
++    // TapWhisker patch: `hideDesk` / `deskOnly`, as in the scruff branch above.
++    if (!opts.hideDesk) {
++      if (state.isTabletActive) {
++        drawTablet(ctx, state, kbTheme, eyeTheme);
++        if (!holdingStylus) drawParkedStylus(ctx, kbTheme);
++      } else {
++        drawMouse(ctx, state, kbTheme);
++      }
++      drawKeyboard(ctx, state, kbTheme, eyeTheme);
+     }
+-    drawKeyboard(ctx, state, kbTheme, eyeTheme);
++    if (opts.deskOnly) {
++      ctx.restore();
++      return null;
++    }
+ 
+     // 2-stage dizzy transform: wobble -> 90-deg sideways collapse onto the keyboard
+     const fallAngle = -dizzyFall * 1.46 + Math.sin(state.time * 9.5) * 0.16 * preWobble;
+@@ -6815,14 +6837,16 @@
+       const hlRY = skin.shape.hindLegRootY || 0;
+       const hlW = skin.shape.hindLegWidth || 1;
+       const hlReach = skin.shape.hindLegReach || 1;
+-      const hip = { x: seatX + 26 * skin.shape.bodyWidth + hlRX, y: seatY + 2 + hlRY };
++      // TapWhisker patch: mirror the reaching leg for the left hind paw (state.hindSide).
++      const hindDir = state.hindSide === 'left' ? -1 : 1;
++      const hip = { x: seatX + hindDir * (26 * skin.shape.bodyWidth + hlRX), y: seatY + 2 + hlRY };
+       const rawT = state.hindFoot;
+       const target = {
+         x: hip.x + (rawT.x - hip.x) * hlReach,
+         y: hip.y + (rawT.y - hip.y) * hlReach
+       };
+-      const mid = { x: (hip.x + target.x) * 0.5 + 10 * hlReach, y: (hip.y + target.y) * 0.5 - 8 * hlReach };
+-      drawLimb(ctx, hip, mid, target, 15.0 * hlW, 12.0 * hlW, true, 0.85 * state.hindFootActive, skin, false, outlineOnly);
++      const mid = { x: (hip.x + target.x) * 0.5 + hindDir * 10 * hlReach, y: (hip.y + target.y) * 0.5 - 8 * hlReach };
++      drawLimb(ctx, hip, mid, target, 15.0 * hlW, 12.0 * hlW, hindDir > 0, 0.85 * state.hindFootActive, skin, false, outlineOnly);
+     };
+ 
+     // Pass 1: Universal sticker-style outer white outline for ALL skins

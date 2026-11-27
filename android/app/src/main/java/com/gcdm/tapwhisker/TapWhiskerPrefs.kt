@@ -1,26 +1,25 @@
-package com.kurocat.pet
+package com.gcdm.tapwhisker
 
 import android.content.Context
 import org.json.JSONObject
 
-data class KuroSkinOption(
+data class TapWhiskerSkinOption(
     val id: String,
     val emoji: String,
     val name: String,
     val accentHex: Int
 )
 
-object KuroPrefs {
-    private const val PREF_NAME = "kurocat_prefs"
+object TapWhiskerPrefs {
+    private const val PREF_NAME = "tapwhisker_prefs"
 
     val SKINS = listOf(
-        KuroSkinOption("black", "🐈‍⬛", "小黑猫", 0xFFC8F538.toInt()),
-        KuroSkinOption("ragdoll", "🐱", "布偶猫", 0xFF7AC7FF.toInt()),
-        KuroSkinOption("orange-tabby", "🍊", "大橘猫", 0xFFFFAE42.toInt()),
-        KuroSkinOption("calico", "🌸", "三花猫", 0xFFFF88B5.toInt()),
-        KuroSkinOption("tuxedo", "🐄", "奶牛猫", 0xFFD8E2F0.toInt()),
-        KuroSkinOption("siamese", "🤎", "暹罗猫", 0xFFD4A373.toInt()),
-        KuroSkinOption("dafeiyu", "🐳", "大肥鱼", 0xFF5CC8FF.toInt()),
+        TapWhiskerSkinOption("black", "🐈‍⬛", "小黑猫", 0xFFC8F538.toInt()),
+        TapWhiskerSkinOption("ragdoll", "🐱", "布偶猫", 0xFF7AC7FF.toInt()),
+        TapWhiskerSkinOption("orange-tabby", "🍊", "大橘猫", 0xFFFFAE42.toInt()),
+        TapWhiskerSkinOption("calico", "🌸", "三花猫", 0xFFFF88B5.toInt()),
+        TapWhiskerSkinOption("tuxedo", "🐄", "奶牛猫", 0xFFD8E2F0.toInt()),
+        TapWhiskerSkinOption("siamese", "🤎", "暹罗猫", 0xFFD4A373.toInt()),
     )
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)

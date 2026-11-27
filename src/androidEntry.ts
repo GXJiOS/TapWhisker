@@ -1,10 +1,6 @@
-import {
-  DEFAULT_TAIL_KEY_IDS,
-  KuroCatEngine,
-  type KeyboardOrientation,
-  type TailKeyMode,
-} from './catEngine';
-import { BUILTIN_WEB_CATS } from '../website/src/builtinCats';
+import { TapWhiskerEngine, type KeyboardOrientation } from './catEngine';
+import { DEFAULT_HIND_KEY_IDS, DEFAULT_TAIL_KEY_IDS, makeLimbKeyConfig } from './keyRouting';
+import { BUILTIN_WEB_CATS } from './androidBuiltinCats';
 import { catAudio } from './audio';
 import {
   getKeyboardLayout,
@@ -22,12 +18,13 @@ interface AndroidSettingsPayload {
   typingSoundEnabled?: boolean;
   privacyMode?: boolean;
   headphones?: boolean;
-  tailKeyMode?: TailKeyMode;
+  tailKeyIds?: string[];
+  hindKeyIds?: string[];
   fpsCap?: number;
 }
 
 const canvas = document.getElementById('pet-canvas') as HTMLCanvasElement;
-const engine = new KuroCatEngine(canvas, { embedded: true });
+const engine = new TapWhiskerEngine(canvas, { embedded: true });
 engine.setRenderScale(1.0);
 engine.start();
 
@@ -35,7 +32,7 @@ engine.start();
 // used when Android Accessibility reports IME text-change deltas without physical keycodes.
 const LEFT_HAND_VKS = [0x41, 0x53, 0x44, 0x46, 0x47, 0x51, 0x57, 0x45, 0x52, 0x54, 0x5A, 0x58, 0x43, 0x56];
 const RIGHT_HAND_VKS = [0x48, 0x4A, 0x4B, 0x4C, 0x59, 0x55, 0x49, 0x4F, 0x50, 0x42, 0x4E, 0x4D];
-const TAIL_TAILSLAP_VKS = [0x0D, 0x08, 0x20]; // Enter / Backspace / Space -> triggers BigFish whale tail slap!
+const TAIL_TAILSLAP_VKS = [0x0D, 0x08, 0x20]; // Enter / Backspace / Space
 
 let burstStep = 0;
 let petResetTimer: number | null = null;
@@ -43,8 +40,8 @@ let petAnimRaf: number | null = null;
 let lastBreedId: string | null = null;
 let lastLayout: KeyboardLayoutId | null = null;
 let lastOrient: KeyboardOrientation | null = null;
-let lastTailKeyMode: TailKeyMode | null = null;
-let currentTailKeyMode: TailKeyMode = 'smart';
+let limbConfigApplied = false;
+let tailKeysEnabled = true;
 let currentHeadphones = false;
 
 function computeKeySoundPan(vk: number): number {
@@ -122,23 +119,17 @@ function applySettings(payload: AndroidSettingsPayload): void {
   if (typeof payload.headphones === 'boolean') {
     currentHeadphones = payload.headphones;
   }
-  engine.setHeadphones(currentHeadphones && skin.id !== 'dafeiyu');
+  engine.setHeadphones(currentHeadphones);
 
-  if (payload.tailKeyMode !== undefined) {
-    const mode: TailKeyMode =
-      payload.tailKeyMode === 'custom' ||
-      payload.tailKeyMode === 'edge' ||
-      payload.tailKeyMode === 'off'
-        ? payload.tailKeyMode
-        : 'smart';
-    currentTailKeyMode = mode;
-    if (mode !== lastTailKeyMode) {
-      engine.setTailKeyConfig(mode, DEFAULT_TAIL_KEY_IDS);
-      lastTailKeyMode = mode;
-    }
-  } else if (lastTailKeyMode === null) {
-    engine.setTailKeyConfig(currentTailKeyMode, DEFAULT_TAIL_KEY_IDS);
-    lastTailKeyMode = currentTailKeyMode;
+  // Android host build is not verified on this desktop branch; it sends the same two limb lists.
+  if (payload.tailKeyIds !== undefined || payload.hindKeyIds !== undefined || !limbConfigApplied) {
+    const config = makeLimbKeyConfig(
+      payload.tailKeyIds ?? DEFAULT_TAIL_KEY_IDS,
+      payload.hindKeyIds ?? DEFAULT_HIND_KEY_IDS,
+    );
+    engine.setLimbKeyConfig(config);
+    tailKeysEnabled = config.tailKeyIds.size > 0;
+    limbConfigApplied = true;
   }
 
   if (payload.fpsCap !== undefined) {
@@ -204,7 +195,7 @@ const bridge = {
           : payloadOrJson;
       applySettings(data);
     } catch (e) {
-      console.error('KuroAndroid.setSettings error', e);
+      console.error('TapWhiskerAndroid.setSettings error', e);
     }
   },
 
@@ -224,9 +215,8 @@ const bridge = {
         vk = 0x20;
       } else {
         burstStep++;
-        // Every 7th stroke tap Enter/Space/Backspace so BigFish also splashes her whale tail naturally,
-        // unless tail key-strikes are turned off.
-        if (currentTailKeyMode !== 'off' && burstStep % 7 === 0) {
+        // Every 7th stroke taps Enter/Space/Backspace so the tail strikes too, unless tail key-strikes are turned off.
+        if (tailKeysEnabled && burstStep % 7 === 0) {
           vk = TAIL_TAILSLAP_VKS[burstStep % TAIL_TAILSLAP_VKS.length];
         } else if (burstStep % 2 === 0) {
           vk = LEFT_HAND_VKS[(burstStep * 3) % LEFT_HAND_VKS.length];
@@ -293,7 +283,7 @@ const bridge = {
     const clientX = rect.left + clampedX * (rect.width || canvas.clientWidth || 1);
     const clientY = rect.top + clampedY * (rect.height || canvas.clientHeight || 1);
     const zone = engine.onCatTapAtClientPoint(clientX, clientY);
-    if (zone === 'head' || zone === null || engine.catBreed === 'dafeiyu') {
+    if (zone === 'head' || zone === null) {
       triggerPetBurst();
     } else {
       cancelPetBurst();
@@ -325,7 +315,7 @@ const bridge = {
   },
 };
 
-(window as unknown as { KuroAndroid: typeof bridge }).KuroAndroid = bridge;
+(window as unknown as { TapWhiskerAndroid: typeof bridge }).TapWhiskerAndroid = bridge;
 
 // ResizeObserver ensures canvas pixel dimensions track Android WindowManager resize instantaneously
 const ro = new ResizeObserver(() => engine.resize());

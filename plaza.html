@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TapWhisker</title>
+  </head>
+  <body class="plaza-body">
+    <header class="plaza-header">
+      <div class="plaza-heading">
+        <h1 data-i18n="plaza.title">工坊广场</h1>
+        <p>
+          <span data-i18n="plaza.subtitle">作品来自 KuroCat 皮肤工坊广场，版权归各自作者</span>
+          · <a href="#" id="link-site" class="plaza-link">workshop.kurocat.cc</a>
+        </p>
+      </div>
+      <div class="plaza-tabs" role="tablist">
+        <button type="button" class="plaza-tab" data-tab="skins" role="tab">
+          <span data-i18n="plaza.tab_skins">皮肤</span><span class="tab-count" id="count-skins"></span>
+        </button>
+        <button type="button" class="plaza-tab" data-tab="keyboards" role="tab">
+          <span data-i18n="plaza.tab_keyboards">键盘</span><span class="tab-count" id="count-keyboards"></span>
+        </button>
+        <button type="button" class="plaza-tab" data-tab="accessories" role="tab">
+          <span data-i18n="plaza.tab_accessories">饰品</span><span class="tab-count" id="count-accessories"></span>
+        </button>
+      </div>
+    </header>
+
+    <div class="plaza-toolbar">
+      <input type="search" id="search" class="plaza-search" autocomplete="off" spellcheck="false" />
+      <span class="list-status" id="list-status" role="status" aria-live="polite"></span>
+      <button type="button" class="btn" id="btn-all"></button>
+    </div>
+
+    <main class="plaza-main">
+      <section class="plaza-grid" id="grid" aria-live="polite"></section>
+      <aside class="plaza-detail">
+        <div class="preview-box">
+          <canvas id="preview" width="360" height="320"></canvas>
+          <p class="preview-empty" id="preview-empty" data-i18n="plaza.pick_hint">选一件作品看预览</p>
+        </div>
+        <h2 class="detail-title" id="d-title"></h2>
+        <p class="detail-author" id="d-author"></p>
+        <p class="detail-desc" id="d-desc"></p>
+        <div class="detail-tags" id="d-tags"></div>
+        <button type="button" class="btn btn-primary detail-action" id="btn-install" hidden></button>
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+      </aside>
+    </main>
+
+    <script type="module" src="/src/plazaMain.ts"></script>
+  </body>
+</html>
