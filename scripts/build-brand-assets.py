@@ -1,15 +1,19 @@
 import math
 import os
 import struct
+import tempfile
 from io import BytesIO
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ICON_DIR = os.path.join(ROOT, "src-tauri", "icons")
 SOURCE_ART = os.path.join(ICON_DIR, "source-artwork.png")
-PREVIEW_OUT = os.path.join(
-    r"C:\Users\admin\.gemini\antigravity\brain\9e28e15f-9987-4dd6-a482-8dfb9574ef80\scratch",
-    "tapwhisker-icon-preview.png",
+ANDROID_RES_DIR = os.path.join(ROOT, "android", "app", "src", "main", "res")
+# Android launcher icon edge length per density bucket.
+ANDROID_LAUNCHER_SIZES = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+# Inspection sheet; set BRAND_PREVIEW_OUT to write it elsewhere.
+PREVIEW_OUT = os.environ.get(
+    "BRAND_PREVIEW_OUT", os.path.join(tempfile.gettempdir(), "tapwhisker-icon-preview.png")
 )
 
 
@@ -219,11 +223,35 @@ def load_font(size: int, bold: bool = False):
     candidates = [
         r"C:\Windows\Fonts\segoeuib.ttf" if bold else r"C:\Windows\Fonts\segoeui.ttf",
         r"C:\Windows\Fonts\arialbd.ttf" if bold else r"C:\Windows\Fonts\arial.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf" if bold else "/System/Library/Fonts/Supplemental/Arial.ttf",
     ]
     for p in candidates:
         if os.path.exists(p):
             return ImageFont.truetype(p, size)
     return ImageFont.load_default()
+
+
+def build_android_launcher_icons(art: Image.Image, win_icon: Image.Image) -> list[str]:
+    """Writes mipmap-*/ic_launcher.png (squircle) and ic_launcher_round.png (circle); returns their paths."""
+    master = 768
+    circle_art = crop_zoom(art, zoom=1.14, y_shift=-0.015).convert("RGBA").resize((master, master), Image.Resampling.LANCZOS)
+    ss = 4
+    big = Image.new("L", (master * ss, master * ss), 0)
+    inset = int(master * ss * 0.04)
+    ImageDraw.Draw(big).ellipse([inset, inset, master * ss - inset, master * ss - inset], fill=255)
+    circle_mask = big.resize((master, master), Image.Resampling.LANCZOS)
+    round_master = Image.new("RGBA", (master, master), (0, 0, 0, 0))
+    round_master.paste(circle_art, (0, 0), circle_mask)
+
+    written = []
+    for density, size in ANDROID_LAUNCHER_SIZES.items():
+        out_dir = os.path.join(ANDROID_RES_DIR, f"mipmap-{density}")
+        os.makedirs(out_dir, exist_ok=True)
+        for name, src in (("ic_launcher.png", win_icon), ("ic_launcher_round.png", round_master)):
+            path = os.path.join(out_dir, name)
+            src.resize((size, size), Image.Resampling.LANCZOS).save(path)
+            written.append(path)
+    return written
 
 
 def build_nsis_sidebar(win_icon: Image.Image, out_path: str) -> None:
@@ -281,13 +309,17 @@ def build_nsis_header(win_icon: Image.Image, out_path: str) -> None:
     icon_small = win_icon.resize((icon_sz, icon_sz), Image.Resampling.LANCZOS)
     img.alpha_composite(icon_small, (w - icon_sz - 10, (h - icon_sz) // 2))
 
-    # Subtle brand accent beside icon
-    font_brand = load_font(16, bold=True)
+    # Brand wordmark left of the icon, at the largest size (16 down to 10) that fits beside it
     text = "TapWhisker"
-    tb = draw.textbbox((0, 0), text, font=font_brand)
+    right = w - icon_sz - 16
+    for size in range(16, 9, -1):
+        font_brand = load_font(size, bold=True)
+        tb = draw.textbbox((0, 0), text, font=font_brand)
+        if tb[2] - tb[0] <= right - 6:
+            break
     tw = tb[2] - tb[0]
     th = tb[3] - tb[1]
-    draw.text((w - icon_sz - 18 - tw, (h - th) // 2 - 3), text, fill=(26, 27, 34, 255), font=font_brand)
+    draw.text((right - tw - tb[0], (h - th) // 2 - tb[1]), text, fill=(26, 27, 34, 255), font=font_brand)
 
     img.convert("RGB").save(out_path, format="BMP")
 
@@ -407,6 +439,9 @@ def main() -> None:
     build_nsis_sidebar(win_master, os.path.join(ICON_DIR, "nsis-sidebar.bmp"))
     build_nsis_header(win_master, os.path.join(ICON_DIR, "nsis-header.bmp"))
 
+    # Write Android launcher icons
+    android_icons = build_android_launcher_icons(art, win_master)
+
     # Write visual inspection sheet
     build_preview_sheet(win_master, mac_master, tray_master, PREVIEW_OUT)
 
@@ -425,6 +460,9 @@ def main() -> None:
     ]:
         p = os.path.join(ICON_DIR, fname)
         print(f"  {fname}: {os.path.getsize(p):,} bytes")
+    for p in android_icons:
+        print(f"  {os.path.relpath(p, ROOT)}: {os.path.getsize(p):,} bytes")
+    print(f"Preview sheet: {PREVIEW_OUT}")
 
 
 if __name__ == "__main__":
